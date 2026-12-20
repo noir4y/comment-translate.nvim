@@ -4,6 +4,7 @@ local uv = vim.uv or vim.loop
 local query = require('vim.treesitter.query')
 local original_query, original_timer, original_schedule = query.get, uv.new_timer, vim.schedule
 local original_notify, original_job = vim.notify, package.loaded['plenary.job']
+local original_virtualedit = vim.o.virtualedit
 local hover = require('comment-translate.ui.hover')
 local original_show = hover.show
 local translate = require('comment-translate.translate')
@@ -42,6 +43,7 @@ end)
 after_each(function()
   query.get, uv.new_timer, vim.schedule = original_query, original_timer, original_schedule
   vim.notify, hover.show, translate.translate = original_notify, original_show, original_translate
+  vim.o.virtualedit = original_virtualedit
   require('comment-translate.autocmds').cleanup_all_timers()
   api.nvim_buf_delete(buf, { force = true })
   package.loaded['plenary.job'] = original_job
@@ -128,7 +130,13 @@ return function(case)
         vim.bo[buf].filetype = ft
         vim.bo[buf].commentstring = ft == 'php' and '// %s' or '<!-- %s -->'
         local row = case.row or 1
-        local col = assert(case.lines[row]:find(case.at, 1, true)) - 1
+        local col
+        if case.eol then
+          vim.o.virtualedit = 'onemore'
+          col = #case.lines[row]
+        else
+          col = assert(case.lines[row]:find(case.at, 1, true)) - 1
+        end
         api.nvim_buf_set_lines(buf, 0, -1, false, case.lines)
         api.nvim_win_set_cursor(0, { row, col })
         assert.same({ row, col }, api.nvim_win_get_cursor(0))
@@ -139,11 +147,17 @@ return function(case)
           expected = expected(name, flow)
         end
         verify(expected)
+        if flow == 'immersive' and case.targets and case.targets.comment == false then
+          return
+        end
         local root = vim.treesitter.get_parser(buf)
         assert.is_true(next(root:trees()) ~= nil)
         if ft == 'php' then
           local html = root:children().html
           assert.equals(name ~= 'PHP only', html ~= nil)
+          if html then
+            assert.is_true(next(html:trees()) ~= nil)
+          end
           if name == 'HTML only' then
             assert.is_nil(next(html:children()))
           end

@@ -45,4 +45,44 @@ describe('first-use translation requests', function()
       end,
     })
   end
+
+  for _, form in ipairs({
+    { name = 'PHP markup', ft = 'php', lines = { '<?php ?>前<!-- 説明 -->後<?php' } },
+    { name = 'Markdown block', ft = 'markdown', lines = { '<!-- 説明 -->' } },
+    {
+      name = 'Markdown inline',
+      ft = 'markdown',
+      lines = { '前 <!-- 説明 --> 後' },
+    },
+    {
+      name = 'Markdown fenced HTML',
+      ft = 'markdown',
+      lines = { '```html', '<!-- 説明 -->', '```' },
+      row = 2,
+    },
+  }) do
+    for _, targets in ipairs({
+      { comment = true, string = true },
+      { comment = true, string = false },
+      { comment = false, string = true },
+    }) do
+      check({
+        name = form.name
+          .. ' comment body (comment='
+          .. tostring(targets.comment)
+          .. ', string='
+          .. tostring(targets.string)
+          .. ')',
+        ft = form.ft,
+        lines = form.lines,
+        row = form.row,
+        at = '説明',
+        flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' },
+        targets = targets,
+        expect = function(_, flow)
+          return targets.comment and (flow ~= 'immersive' or form.ft ~= 'php') and '説明'
+        end,
+      })
+    end
+  end
 end)
