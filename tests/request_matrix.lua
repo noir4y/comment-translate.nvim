@@ -1,4 +1,8 @@
 -- Load inside a Plenary describe block. Each cell starts with an unparsed buffer.
+assert(
+  os.getenv('COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS') == '1',
+  'Run request matrix specs with make test-real-parsers'
+)
 local api = vim.api
 local uv = vim.uv or vim.loop
 local query = require('vim.treesitter.query')
@@ -121,10 +125,6 @@ return function(case)
   for _, name in ipairs(case.profiles or { 'native' }) do
     for _, flow in ipairs(case.flows or { 'CursorHold', 'CursorHoldI', 'manual', 'command' }) do
       it(case.name .. ' / ' .. name .. ' / ' .. flow, function()
-        if os.getenv('COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS') ~= '1' then
-          pending('Requires the pinned queries from make test-real-parsers')
-          return
-        end
         profile(name)
         local ft = case.ft or 'php'
         vim.bo[buf].filetype = ft

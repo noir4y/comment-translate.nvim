@@ -1,4 +1,8 @@
 describe('first-use translation requests', function()
+  if os.getenv('COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS') ~= '1' then
+    pending('Requires the pinned queries from make test-real-parsers')
+    return
+  end
   local check = dofile('tests/request_matrix.lua')
   local profiles = { 'PHP only', 'HTML only', 'native', 'separate' }
   local function script(statement)
@@ -85,4 +89,44 @@ describe('first-use translation requests', function()
       })
     end
   end
+
+  for _, form in ipairs({
+    { name = 'comment', line = '前 <!-- 説明 -->', expect = '説明' },
+    { name = 'tag', line = '前 <a title="link">', expect = false },
+    { name = 'code span', line = '前 `<!-- code -->`', expect = false },
+  }) do
+    check({
+      name = 'Markdown inline ' .. form.name .. ' at insertion EOL',
+      ft = 'markdown',
+      lines = { form.line },
+      eol = true,
+      flows = { 'CursorHoldI', 'manual' },
+      expect = form.expect,
+    })
+  end
+
+  local padding = vim.fn.nr2char(0x3000) .. ' ' .. vim.fn.nr2char(0x00a0)
+  local blank = '<!--' .. padding .. '-->'
+  check({
+    name = 'PHP whitespace-only HTML comment',
+    lines = { '<?php ?>' .. blank .. '<?php' },
+    at = '<!--',
+    expect = false,
+  })
+  check({
+    name = 'Markdown whitespace-only HTML comment',
+    ft = 'markdown',
+    lines = { blank },
+    at = '<!--',
+    flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' },
+    expect = false,
+  })
+  check({
+    name = 'Markdown whitespace-only comment does not replace a preceding comment',
+    ft = 'markdown',
+    lines = { '<!--' .. padding .. '// 説明' .. padding .. '-->' .. blank },
+    at = '説明',
+    flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' },
+    expect = '// 説明',
+  })
 end)
