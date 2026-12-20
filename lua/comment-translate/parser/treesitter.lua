@@ -1025,7 +1025,9 @@ function M.get_text_at_position(bufnr, row, col)
       end
     end
     local included = effective_ranges(range_cache, language_tree, tree, parent_ranges)
-    if target then
+    -- PHP's text node spans all markup between PHP tags, including embedded code.
+    local php_markup = target and target:type() == 'text' and language_tree:lang() == 'php'
+    if target and not php_markup then
       if blocked and not safe_prefix_target(target, blocked, included) then
         return nil, nil, true
       end
@@ -1093,6 +1095,10 @@ function M.get_text_at_position(bufnr, row, col)
         tree_at(child, range, child_ranges)
         or (previous_range and tree_at(child, previous_range, child_ranges))
       then
+        if php_markup then
+          local text, kind = resolve(child, child_ranges, child_ownership)
+          return text, kind, true
+        end
         return resolve(child, child_ranges, child_ownership)
       end
     end

@@ -194,6 +194,12 @@ A child owned by another parent does not suppress fallback in a sibling tree.
 Targets spanning disjoint combined injection regions are not submitted, because
 extracting their contiguous text could include intervening host code.
 
+With a PHP parser, automatic and manual hover treat markup outside PHP tags
+as a container. Hover submits only enabled targets that an injected parser
+identifies, such as HTML text, a JavaScript comment, or a CSS string.
+Unparsed parts of this markup stay excluded from regex fallback, including
+script and style bodies. Immersive mode continues to skip this markup.
+
 In Vim buffers, `python3` and `py3` heredocs, including `trim`, are also detected
 with older Vim grammars. Detection preserves the buffer text and byte positions.
 The closing marker must be confirmed: with `trim`, its indentation must match
