@@ -828,6 +828,45 @@ describe('parser target request boundary', function()
     end
 
     for _, flow in ipairs({ 'auto', 'manual', 'hover' }) do
+      it('extracts only the HTML comment body via ' .. flow, function()
+        local prefix = '<main>前<!--'
+        local function line(body)
+          return prefix .. body .. '-->後</main>'
+        end
+        local body = '表示を確認'
+        if
+          not template('HTML only', {
+            '<?php ?>',
+            line(' ' .. body .. ' '),
+            '<?php',
+          }, 2, #prefix + 1)
+        then
+          return
+        end
+        vim.bo[bufnr].commentstring = '// %s'
+        request(flow)
+        expect_text(body)
+        calls = {}
+        commands.enable_immersive(bufnr)
+        assert.equals(0, #calls)
+
+        config.setup({ targets = { comment = true, string = false } })
+        for _, content in ipairs({ body, '// 見出し #123', '本文 // 補足' }) do
+          vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { line(content) })
+          vim.api.nvim_win_set_cursor(0, { 2, #prefix })
+          request(flow)
+          expect_text(content)
+          calls = {}
+        end
+        vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { line('   ') })
+        request(flow)
+        assert.equals(0, #calls)
+        config.setup({ targets = { comment = false, string = true } })
+        vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { line(' "表示を確認" ') })
+        request(flow)
+        assert.equals(0, #calls)
+      end)
+
       for _, profile in ipairs({ 'PHP only', 'nested injections' }) do
         it('withholds identifiers and tags via ' .. flow .. ' with ' .. profile, function()
           if
