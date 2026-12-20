@@ -2,6 +2,7 @@ local M = {}
 
 local config = require('comment-translate.config')
 local regex = require('comment-translate.parser.regex')
+local utils = require('comment-translate.utils')
 
 local comment_node_types = {
   comment = true,
@@ -942,7 +943,7 @@ local function uncovered_ranges(range, coverage)
   return remaining
 end
 
-local function get_target_text(node, bufnr, injected)
+local function get_target_text(node, bufnr, injected, lang)
   local text = vim.treesitter.get_node_text(node, bufnr)
   local slash_comment = node:type() == 'single_line_comment' or node:type() == 'js_comment'
   -- Restored comment forms need node-bounded cleaning even in the host tree.
@@ -957,6 +958,12 @@ local function get_target_text(node, bufnr, injected)
   local range = { node:range() }
   local cleaned
   if range[1] == range[3] then
+    if injected and lang == 'html' then
+      local body = text:match('^<!%-%-(.*)%-%->$')
+      if body then
+        return utils.trim(body), 'html_comment'
+      end
+    end
     cleaned = regex.get_comment_at_line(bufnr, range[1], nil, range)
   else
     cleaned = regex.get_all_comments(bufnr, range)[range[1]]
@@ -1064,15 +1071,8 @@ function M.get_text_at_position(bufnr, row, col)
         local text = regex.get_string_at_position(bufnr, row, col, { target:range() })
         return text, 'string', true
       end
-      if category == 'comment' and language_tree ~= parser and lang == 'html' then
-        local body = vim.treesitter.get_node_text(target, bufnr):match('^<!%-%-([^\n]*)%-%->$')
-        if body then
-          return body, 'html_comment', true
-        end
-      end
-      return get_target_text(target, bufnr, language_tree ~= parser),
-        language_tree == parser and node:type() or category,
-        true
+      local text, kind = get_target_text(target, bufnr, language_tree ~= parser, lang)
+      return text, kind or (language_tree == parser and node:type() or category), true
     end
     if blocked then
       -- A known compatibility boundary permits host targets only, never
@@ -1139,7 +1139,7 @@ function M.get_text_at_position(bufnr, row, col)
 end
 
 ---@param bufnr number
----@return table<number, string>, boolean handled, table fallback_ranges
+---@return table<number, string>, boolean handled, table fallback_ranges, table<number, string>? kinds
 function M.get_all_comments(bufnr)
   if not config.config.targets.comment then
     return {}, true, {}
@@ -1152,7 +1152,8 @@ function M.get_all_comments(bufnr)
     return {}, false, {}
   end
 
-  local comments, opaque, coverage, range_cache, dockerfile_cache = {}, {}, {}, {}, {}
+  local comments, kinds = {}, {}
+  local opaque, coverage, range_cache, dockerfile_cache = {}, {}, {}, {}
   local ancestors = {}
   local function inside_host_target(node)
     local row, col = node:start()
@@ -1180,6 +1181,7 @@ function M.get_all_comments(bufnr)
   end
 
   local function collect(language_tree, parent_ranges)
+    local lang = language_tree.lang and language_tree:lang()
     local language_ranges, trees = {}, {}
     for _, tree in pairs(language_tree:trees()) do
       table.insert(
@@ -1241,9 +1243,10 @@ function M.get_all_comments(bufnr)
               return
             end
           end
-          local text = get_target_text(node, bufnr, #ancestors > 0)
+          local text, kind = get_target_text(node, bufnr, #ancestors > 0, lang)
           if text and text ~= '' then
-            comments[node:start()] = text
+            local row = node:start()
+            comments[row], kinds[row] = text, kind
           end
           return
         end
@@ -1280,7 +1283,7 @@ function M.get_all_comments(bufnr)
   for _, region in ipairs(opaque) do
     vim.list_extend(fallback_ranges, uncovered_ranges(region.range, coverage[region.language_tree]))
   end
-  return comments, true, fallback_ranges
+  return comments, true, fallback_ranges, kinds
 end
 
 return M

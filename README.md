@@ -197,10 +197,13 @@ extracting their contiguous text could include intervening host code.
 With a PHP parser, automatic and manual hover treat markup outside PHP tags
 as a container. Hover submits only enabled targets that an injected parser
 identifies, such as HTML text, a JavaScript comment, or a CSS string.
-For a single-line HTML comment, hover removes `<!--` and `-->` and trims
-surrounding whitespace. It preserves markers such as `//` inside the body.
 Unparsed parts of this markup stay excluded from regex fallback, including
 script and style bodies. Immersive mode continues to skip this markup.
+
+When an injected HTML parser identifies a single-line comment, hover and
+immersive mode remove `<!--` and `-->` and trim surrounding whitespace.
+Both preserve markers such as `//` and `#` in the body. In Markdown this
+applies to parsed HTML blocks, inline comments, and HTML code fences.
 
 In Vim buffers, `python3` and `py3` heredocs, including `trim`, are also detected
 with older Vim grammars. Detection preserves the buffer text and byte positions.

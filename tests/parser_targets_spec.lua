@@ -4049,6 +4049,7 @@ describe('parser target request boundary', function()
   for _, form in ipairs({
     { name = 'block', line = '<!-- 本文 -->', body = '本文' },
     { name = 'compact', line = '<!--本文-->', body = '本文' },
+    { name = 'before a blank comment', line = '<!-- 本文 --><!--   -->', body = '本文' },
     { name = 'inline', line = '前 <!-- // 見出し #123 --> 後', body = '// 見出し #123' },
   }) do
     it('translates only the injected HTML comment in Markdown ' .. form.name, function()

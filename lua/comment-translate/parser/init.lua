@@ -54,8 +54,8 @@ local function clean_comment_text(text, bufnr)
 end
 
 local function normalize_text(text, node_type, bufnr)
-  if not text then
-    return nil
+  if not text or node_type == 'html_comment' then
+    return text
   end
 
   if node_type and node_type:find('comment') then
@@ -74,11 +74,10 @@ function M.get_text_at_cursor(bufnr)
 
   local text, node_type, handled, fallback_range = treesitter.get_text_at_position(bufnr, row, col)
   if text then
-    if node_type == 'html_comment' then
-      local body = utils.trim(text)
-      return body ~= '' and body or nil, 'comment'
-    end
     local cleaned = normalize_text(text, node_type, bufnr)
+    if node_type == 'html_comment' then
+      node_type = 'comment'
+    end
     if utils.is_empty(cleaned) then
       return nil, node_type
     end
@@ -114,7 +113,7 @@ end
 function M.get_all_comments(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
 
-  local comments, handled, fallback_ranges = treesitter.get_all_comments(bufnr)
+  local comments, handled, fallback_ranges, kinds = treesitter.get_all_comments(bufnr)
   if not handled then
     comments = regex.get_all_comments(bufnr)
   else
@@ -129,7 +128,7 @@ function M.get_all_comments(bufnr)
 
   local cleaned = {}
   for line, text in pairs(comments) do
-    local normalized = clean_comment_text(text, bufnr)
+    local normalized = normalize_text(text, kinds and kinds[line] or 'comment', bufnr)
     if not utils.is_empty(normalized) then
       cleaned[line] = normalized
     end
