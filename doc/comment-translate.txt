@@ -352,6 +352,8 @@ extracting their contiguous text could include intervening host code.
 With a PHP parser, automatic and manual hover treat markup outside PHP tags
 as a container. Hover submits only enabled targets that an injected parser
 identifies, such as HTML text, a JavaScript comment, or a CSS string.
+For a single-line HTML comment, hover removes <!-- and --> and trims
+surrounding whitespace. It preserves markers such as // inside the body.
 Unparsed parts of this markup stay excluded from regex fallback, including
 script and style bodies. Immersive mode continues to skip this markup.
 

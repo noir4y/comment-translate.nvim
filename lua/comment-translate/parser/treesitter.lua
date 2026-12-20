@@ -1025,8 +1025,9 @@ function M.get_text_at_position(bufnr, row, col)
       end
     end
     local included = effective_ranges(range_cache, language_tree, tree, parent_ranges)
+    local lang = language_tree.lang and language_tree:lang()
     -- PHP's text node spans all markup between PHP tags, including embedded code.
-    local php_markup = target and target:type() == 'text' and language_tree:lang() == 'php'
+    local php_markup = lang == 'php' and target and target:type() == 'text'
     if target and not php_markup then
       if blocked and not safe_prefix_target(target, blocked, included) then
         return nil, nil, true
@@ -1062,6 +1063,12 @@ function M.get_text_at_position(bufnr, row, col)
         end
         local text = regex.get_string_at_position(bufnr, row, col, { target:range() })
         return text, 'string', true
+      end
+      if category == 'comment' and language_tree ~= parser and lang == 'html' then
+        local body = vim.treesitter.get_node_text(target, bufnr):match('^<!%-%-([^\n]*)%-%->$')
+        if body then
+          return body, 'html_comment', true
+        end
       end
       return get_target_text(target, bufnr, language_tree ~= parser),
         language_tree == parser and node:type() or category,

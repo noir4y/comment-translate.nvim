@@ -74,6 +74,10 @@ function M.get_text_at_cursor(bufnr)
 
   local text, node_type, handled, fallback_range = treesitter.get_text_at_position(bufnr, row, col)
   if text then
+    if node_type == 'html_comment' then
+      local body = utils.trim(text)
+      return body ~= '' and body or nil, 'comment'
+    end
     local cleaned = normalize_text(text, node_type, bufnr)
     if utils.is_empty(cleaned) then
       return nil, node_type
