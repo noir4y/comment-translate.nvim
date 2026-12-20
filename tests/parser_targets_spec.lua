@@ -794,6 +794,138 @@ describe('parser target request boundary', function()
     end)
   end
 
+  describe('PHP template markup', function()
+    local function template(profile, lines, row, col)
+      if not require_language('php') then
+        return false
+      end
+      if profile == 'PHP only' then
+        query('php', '')
+      else
+        if not require_language('html') then
+          return false
+        end
+        query(
+          'php',
+          '((text) @injection.content (#set! injection.language "html") (#set! injection.combined))'
+        )
+        if profile == 'HTML only' then
+          query('html', '')
+        else
+          if not require_language('javascript') or not require_language('css') then
+            return false
+          end
+          query(
+            'html',
+            [[
+            (script_element (raw_text) @injection.content (#set! injection.language "javascript"))
+            (style_element (raw_text) @injection.content (#set! injection.language "css"))
+          ]]
+          )
+        end
+      end
+      return fixture('php', lines, row, col)
+    end
+
+    for _, flow in ipairs({ 'auto', 'manual', 'hover' }) do
+      for _, profile in ipairs({ 'PHP only', 'nested injections' }) do
+        it('withholds identifiers and tags via ' .. flow .. ' with ' .. profile, function()
+          if
+            not template(profile, {
+              '<?php echo "前"; ?>',
+              '<main>',
+              '<script>',
+              'const first = 1;',
+              'const second = 2;',
+              '</script>',
+              '</main>',
+              '<?php // 後',
+            }, 4, 7)
+          then
+            return
+          end
+          request(flow)
+          local html = original_get_parser(bufnr):children().html
+          if profile == 'PHP only' then
+            assert.is_nil(html)
+          else
+            assert.is_true(next(html:children().javascript:trees()) ~= nil)
+          end
+          vim.api.nvim_win_set_cursor(0, { 2, 1 })
+          request(flow)
+          assert.equals(0, #calls)
+          vim.api.nvim_win_set_cursor(0, { 1, #'<?php echo "' })
+          request(flow)
+          expect_text('前')
+          calls = {}
+          vim.api.nvim_win_set_cursor(0, { 8, #'<?php // ' })
+          request(flow)
+          expect_text('後')
+        end)
+      end
+
+      for _, profile in ipairs({ 'PHP only', 'HTML only', 'nested injections' }) do
+        it('respects embedded targets via ' .. flow .. ' with ' .. profile, function()
+          if
+            not template(profile, {
+              '<?php ?>',
+              '<script>',
+              '// "例"',
+              'const s = "前 // 後";',
+              '</script>',
+              '<?php',
+            }, 3, 4)
+          then
+            return
+          end
+          config.setup({ targets = { comment = false, string = true } })
+          request(flow)
+          assert.equals(0, #calls)
+          config.setup({ targets = { comment = true, string = false } })
+          request(flow)
+          if profile == 'nested injections' then
+            expect_text('"例"')
+            calls = {}
+          end
+          vim.api.nvim_win_set_cursor(0, { 4, #'const s = "前 // ' })
+          request(flow)
+          assert.equals(0, #calls)
+          config.setup({ targets = { comment = true, string = true } })
+          request(flow)
+          if profile == 'nested injections' then
+            expect_text('"前 // 後"')
+            calls = {}
+          end
+          commands.enable_immersive(bufnr)
+          assert.equals(0, #calls)
+        end)
+      end
+
+      it('keeps CSS and HTML text within their own nodes via ' .. flow, function()
+        if
+          not template('nested injections', {
+            '<style>',
+            'a { content: "表示"; }',
+            '</style>',
+            '<p>本文</p>',
+            '<?php echo 1;',
+          }, 2, #'a { content: "')
+        then
+          return
+        end
+        request(flow)
+        expect_text('表示')
+        calls = {}
+        vim.api.nvim_win_set_cursor(0, { 2, 5 })
+        request(flow)
+        assert.equals(0, #calls)
+        vim.api.nvim_win_set_cursor(0, { 4, 3 })
+        request(flow)
+        expect_text('本文')
+      end)
+    end
+  end)
+
   for _, embedded in ipairs({ false, true }) do
     for _, form in ipairs({
       { name = 'simple', body = 'こんにちは // # $name' },
