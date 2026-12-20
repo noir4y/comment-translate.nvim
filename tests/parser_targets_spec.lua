@@ -4047,6 +4047,56 @@ describe('parser target request boundary', function()
   end
 
   for _, form in ipairs({
+    { name = 'block', line = '<!-- 本文 -->', body = '本文' },
+    { name = 'compact', line = '<!--本文-->', body = '本文' },
+    { name = 'inline', line = '前 <!-- // 見出し #123 --> 後', body = '// 見出し #123' },
+  }) do
+    it('translates only the injected HTML comment in Markdown ' .. form.name, function()
+      if not require_language('markdown') or not require_language('html') then
+        return
+      end
+      if form.name == 'inline' then
+        if not require_language('markdown_inline') then
+          return
+        end
+        query(
+          'markdown',
+          '((inline) @injection.content (#set! injection.language "markdown_inline"))'
+        )
+        query(
+          'markdown_inline',
+          '((html_tag) @injection.content (#set! injection.language "html"))'
+        )
+      else
+        query(
+          'markdown',
+          '((html_block) @injection.content (#set! injection.language "html") (#set! injection.include-children))'
+        )
+      end
+      query('html', '')
+      local col = form.line:find(form.body, 1, true) - 1
+      fixture('markdown', { form.line }, 1, col)
+      vim.bo[bufnr].commentstring = form.name == 'inline' and '' or '<!-- %s -->'
+      config.setup({ targets = { comment = true, string = false } })
+      commands.enable_immersive(bufnr)
+      expect_text(form.body)
+      calls = {}
+      request('hover')
+      expect_text(form.body)
+      calls = {}
+      config.setup({ targets = { comment = false, string = true } })
+      commands.update_immersive(bufnr)
+      request('hover')
+      assert.equals(0, #calls)
+      config.setup({ targets = { comment = true, string = false } })
+      local blank = form.line:gsub(vim.pesc(form.body), '  ', 1)
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { blank })
+      commands.update_immersive(bufnr)
+      assert.equals(0, #calls)
+    end)
+  end
+
+  for _, form in ipairs({
     {
       lang = 'yaml',
       node = 'minus_metadata',
