@@ -105,6 +105,20 @@ describe('first-use translation requests', function()
     })
   end
 
+  local accent = vim.fn.nr2char(0x0301)
+  for i, space in ipairs({ ' ', vim.fn.nr2char(0x00a0) }) do
+    for j, content in ipairs({ accent, accent .. 'b', 'b' .. accent }) do
+      check({
+        name = 'Whitespace beside combining mark ' .. i .. '/' .. j,
+        ft = 'markdown',
+        lines = { '<!--' .. space .. content .. space .. '-->' },
+        at = '<!--',
+        flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' },
+        expect = content,
+      })
+    end
+  end
+
   local padding = vim.fn.list2str({ 0x3000, 0x20, 0x00a0, 0x2003, 0x2009 })
   local blank = '<!--' .. padding .. '-->'
   check({

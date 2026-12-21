@@ -119,6 +119,75 @@ describe('PHP template ownership at the request boundary', function()
 
   local early_return = '<script><?php if ($a): ?>f();</script><?php return; endif; ?>'
     .. 'const sample = 1;</script>'
+  -- Changing PHP control flow or the position of a gap must not turn
+  -- executable source into translatable HTML. Check the next element too.
+  local function boundary(name, source)
+    for _, marker in ipairs({ 'sample', '隣' }) do
+      check({
+        name = name .. (marker == '隣' and ' / neighbor' or ' / code'),
+        lines = { source .. '<p>隣</p>' },
+        profiles = profiles,
+        at = marker,
+        expect = function(profile)
+          return marker == '隣' and profile ~= 'PHP only' and '隣'
+        end,
+      })
+    end
+  end
+
+  for _, form in ipairs({
+    { 'assignment', 'endif; $x = 1;' },
+    { 'non-closing else', 'else: $x = 1; endif;' },
+    { 'non-closing elseif', 'elseif ($b): $x = 1; else: ?>g();</script><?php endif;' },
+    { 'later fragment', 'endif; ?>g();<?php $x = 1;' },
+  }) do
+    boundary(form[1], early_return:gsub('endif;', form[2]))
+  end
+  boundary(
+    'switch with non-closing default',
+    '<style><?php switch ($a): case 1: ?>a {}</style><?php return; default: break; endswitch; ?>'
+      .. 'sample {}</style>'
+  )
+  for _, form in ipairs({
+    { 'Python', '<py-script>', '</py-script>' },
+    { 'event', '<button onclick="', '">ok</button>' },
+    { 'style', '<p style="', '">ok</p>' },
+  }) do
+    boundary(
+      form[1] .. ' after early return',
+      form[2] .. '<?php if ($a): ?>f()' .. form[3] .. '<?php return; endif; ?>sample()' .. form[3]
+    )
+  end
+  boundary('generated event prefix', '<button <?= "on" ?>click="sample()">ok</button>')
+  boundary('generated style prefix', '<p <?= "st" ?>yle="color: sample">ok</p>')
+  boundary('split Python tag', '<py-<?php ?>script>sample()</py-script>')
+  boundary('split Python repl tag', '<py-r<?php ?>epl>sample()</py-repl>')
+  boundary('generated Python suffix', '<py<?= "-script" ?>>sample()</py-script>')
+  boundary('generated Python prefix', '<<?= "py-" ?>repl>sample()</py-repl>')
+
+  for _, form in ipairs({
+    { 'independent script after early return', early_return .. '<script>/* valid */</script>' },
+    {
+      'independent script after both branches close',
+      '<script><?php if ($a) { ?>f();</script><?php } else { ?>g();</script><?php } ?>'
+        .. '<script>/* valid */</script>',
+    },
+    {
+      'independent script after switch',
+      '<script><?php switch ($a): case 1: ?>f();</script><?php break; default: ?>'
+        .. 'g();</script><?php endswitch; ?><script>/* valid */</script>',
+    },
+    { 'static attribute following PHP', '<p <?php echo $attrs; ?> title="valid">ok</p>' },
+  }) do
+    check({
+      name = form[1],
+      profiles = { 'native' },
+      lines = { form[2] },
+      at = 'valid',
+      expect = 'valid',
+    })
+  end
+
   local events = '<button <?php if ($a): ?>onclick<?php else: ?>onfocus<?php endif; ?>'
     .. '="sample()">ok</button>'
   for _, form in ipairs({

@@ -947,6 +947,30 @@ local html_comment_whitespace = ' \t\n\v\f\r'
   .. vim.fn.list2str({ 0x0085, 0x00a0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 })
   .. vim.fn.list2str(vim.fn.range(0x2000, 0x200a))
 
+-- Vim's trim() also consumes combining marks attached to a space.
+-- Match individual UTF-8 code points and preserve the original interior.
+local function trim_html_comment(body)
+  local first, last = 1, #body
+  while first <= last do
+    local char = body:match('^.[\128-\191]*', first)
+    if not html_comment_whitespace:find(char, 1, true) then
+      break
+    end
+    first = first + #char
+  end
+  while last >= first do
+    local start = last
+    while start > first and body:byte(start) >= 128 and body:byte(start) < 192 do
+      start = start - 1
+    end
+    if not html_comment_whitespace:find(body:sub(start, last), 1, true) then
+      break
+    end
+    last = start - 1
+  end
+  return body:sub(first, last)
+end
+
 local function get_target_text(node, bufnr, injected, lang)
   local text = vim.treesitter.get_node_text(node, bufnr)
   local slash_comment = node:type() == 'single_line_comment' or node:type() == 'js_comment'
@@ -965,7 +989,7 @@ local function get_target_text(node, bufnr, injected, lang)
     if injected and lang == 'html' then
       local body = text:match('^<!%-%-(.*)%-%->$')
       if body then
-        return vim.fn.trim(body, html_comment_whitespace), 'html_comment'
+        return trim_html_comment(body), 'html_comment'
       end
     end
     cleaned = regex.get_comment_at_line(bufnr, range[1], nil, range)
@@ -1001,7 +1025,7 @@ local function php_html_context(bufnr, child, tree, parent_ranges, cache)
   local trees = child:trees()
   local first = next(trees)
   if not next(trees, first) then
-    return tree:root()
+    return tree:root(), effective_ranges(cache, child, tree, parent_ranges)
   end
   local ranges = {}
   for _, candidate in pairs(trees) do
@@ -1010,13 +1034,13 @@ local function php_html_context(bufnr, child, tree, parent_ranges, cache)
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local cached = html_context_cache[child]
   if cached and cached.tick == tick and vim.deep_equal(cached.ranges, ranges) then
-    return cached.root
+    return cached.root, ranges
   end
 
   local root = parse_html_context(bufnr, ranges)
   if root then
     html_context_cache[child] = { tick = tick, ranges = ranges, root = root }
-    return root
+    return root, ranges
   end
 end
 
@@ -1066,38 +1090,107 @@ local function conditional(node)
   return node and (node:type() == 'if_statement' or node:type() == 'switch_statement')
 end
 
--- A branch can close the element and return. Parse the following fragment
--- with the opening tag to check the path that skipped the branch.
-local function code_after_conditional(context, interpolation, target, bufnr, row, col)
-  local previous = interpolation:prev_named_sibling()
-  while previous and previous:type() == 'comment' do
-    previous = previous:prev_named_sibling()
+local function append_markup(ranges, interpolation)
+  local text = child_of_type(interpolation, 'text')
+  if text then
+    table.insert(ranges, { text:range() })
   end
-  if not conditional(previous) then
-    return false
-  end
-  local switch = child_of_type(previous, 'switch_block')
+end
+
+-- Keep mutually exclusive paths separate. With no exhaustive alternative,
+-- skipping the entire conditional is a possible path. Otherwise each arm
+-- must independently close the original container before the cursor.
+local function branch_ranges(statement)
+  local switch = child_of_type(statement, 'switch_block')
   if
-    child_of_type(previous, 'else_clause')
-    or (switch and child_of_type(switch, 'default_statement'))
+    not child_of_type(statement, 'else_clause')
+    and not (switch and child_of_type(switch, 'default_statement'))
   then
+    return { {} }
+  end
+  local arms = {}
+  for child in (switch or statement):iter_children() do
+    local kind = child:type()
+    if kind == 'else_clause' or kind == 'else_if_clause' then
+      child = child_of_type(child, 'colon_block')
+        or child_of_type(child, 'compound_statement')
+        or child
+    end
+    if
+      kind == 'case_statement'
+      or kind == 'default_statement'
+      or kind == 'colon_block'
+      or kind == 'compound_statement'
+      or kind == 'else_clause'
+      or kind == 'else_if_clause'
+    then
+      local arm = {}
+      table.insert(arms, arm)
+      -- Only unconditional markup proves a close.
+      for item in child:iter_children() do
+        if item:type() == 'text_interpolation' then
+          append_markup(arm, item)
+        end
+      end
+    elseif kind == 'text_interpolation' and #arms > 0 then
+      -- The grammar also attaches markup directly to an if or switch.
+      append_markup(arms[#arms], child)
+    end
+  end
+  return #arms > 0 and arms or { {} }
+end
+
+-- Prove that the original container ended. A later independent script
+-- can have its own eligible nested targets at the cursor.
+local function closed_before(root, owner, row, col)
+  local sr, sc = owner:start()
+  local node = root and root:named_descendant_for_range(sr, sc, sr, sc)
+  while node and node:type() ~= owner:type() do
+    node = node:parent()
+  end
+  if not node then
     return false
   end
-  local owner = code_at(context, bufnr, previous:start())
-  if not owner or (owner:type() ~= 'script_element' and owner:type() ~= 'style_element') then
+  local er, ec = node:end_()
+  if before(row, col, er, ec) then
+    return false
+  end
+  if node:type() == 'quoted_attribute_value' then
+    return not node:has_error()
+  end
+  local closing = child_of_type(node, 'end_tag')
+  return closing and not closing:has_error()
+end
+
+local function code_after_conditional(context, regions, statement, tail, bufnr, row, col)
+  local owner = code_at(context, bufnr, statement:start())
+  if not owner then
     return false
   end
   local end_row, end_col = owner:end_()
-  if not before(end_row, end_col, previous:end_()) then
+  if not before(end_row, end_col, statement:end_()) then
     return false
   end
-  local opening = child_of_type(owner, 'start_tag')
-  local alternate = opening
-    and parse_html_context(bufnr, { { opening:range(true) }, { target:range(true) } })
-  return not alternate or code_at(alternate, bufnr, row, col) ~= nil
+  local opening = owner:type() == 'quoted_attribute_value' and owner:parent():parent()
+    or child_of_type(owner, 'start_tag')
+  if not opening then
+    return true
+  end
+  local start_row, start_col = opening:start()
+  local stop_row, stop_col = statement:start()
+  for _, arm in ipairs(branch_ranges(statement)) do
+    local ranges = intersect({ start_row, start_col, stop_row, stop_col }, regions)
+    vim.list_extend(ranges, arm)
+    vim.list_extend(ranges, tail)
+    local alternate = parse_html_context(bufnr, ranges)
+    if not closed_before(alternate, owner, row, col) then
+      return true
+    end
+  end
+  return false
 end
 
-local function ambiguous_php_markup(target, html, context, row, col, bufnr)
+local function ambiguous_php_markup(target, html, context, ranges, row, col, bufnr)
   if not context then
     return true
   end
@@ -1106,9 +1199,42 @@ local function ambiguous_php_markup(target, html, context, row, col, bufnr)
   local value = node and find_target(node, row, col, bufnr)
   if value and value:type() == 'quoted_attribute_value' then
     local attribute = value:parent()
-    if attribute and not contains({ target:range() }, { attribute:range() }) then
-      return true
+    if attribute then
+      local ar, ac = attribute:start()
+      local tr, tc = target:start()
+      -- PHP may have emitted a prefix immediately before the visible name.
+      local prefix = ar == tr
+        and ac == tc
+        and (
+          ac == 0
+          or vim.api.nvim_buf_get_lines(bufnr, ar, ar + 1, false)[1]:sub(ac, ac):match('%S')
+        )
+      if prefix or not contains({ target:range() }, { attribute:range() }) then
+        return true
+      end
     end
+  end
+  -- Require the entire token, from "<" through the separator after the
+  -- name. A PHP gap at either edge can supply a prefix or suffix.
+  while node do
+    local opening = node:type() ~= 'document' and child_of_type(node, 'start_tag')
+    local tag = opening and child_of_type(opening, 'tag_name')
+    if tag then
+      local sr, sc = opening:start()
+      local er, ec = tag:end_()
+      local token = { sr, sc, er, ec + 1 }
+      local proven = false
+      for _, region in ipairs(ranges) do
+        if contains(region, token) then
+          proven = true
+          break
+        end
+      end
+      if not proven then
+        return true
+      end
+    end
+    node = node:parent()
   end
   if context ~= html then
     local owner = code_at(context, bufnr, row, col)
@@ -1119,6 +1245,7 @@ local function ambiguous_php_markup(target, html, context, row, col, bufnr)
   -- A combined HTML tree joins mutually exclusive branches. If one closed
   -- an enclosing code container, the next one's code can look like HTML.
   local parent = target:parent()
+  local tail = { { target:range() } }
   while parent do
     if conditional(parent) then
       if html:has_error() and contains({ target:range() }, { html:range() }) then
@@ -1131,11 +1258,18 @@ local function ambiguous_php_markup(target, html, context, row, col, bufnr)
           return true
         end
       end
-    elseif
-      parent:type() == 'text_interpolation'
-      and code_after_conditional(context, parent, target, bufnr, row, col)
-    then
-      return true
+    end
+    local previous = parent:prev_named_sibling()
+    while previous do
+      if
+        conditional(previous)
+        and code_after_conditional(context, ranges, previous, tail, bufnr, row, col)
+      then
+        return true
+      elseif previous:type() == 'text_interpolation' then
+        append_markup(tail, previous)
+      end
+      previous = previous:prev_named_sibling()
     end
     parent = parent:parent()
   end
@@ -1345,8 +1479,9 @@ function M.get_text_at_position(bufnr, row, col)
         or (previous_range and tree_at(child, previous_range, child_ranges))
       if child_tree then
         if php_markup and child:lang() == 'html' then
-          local context = php_html_context(bufnr, child, child_tree, child_ranges, range_cache)
-          if ambiguous_php_markup(target, child_tree:root(), context, row, col, bufnr) then
+          local context, ranges =
+            php_html_context(bufnr, child, child_tree, child_ranges, range_cache)
+          if ambiguous_php_markup(target, child_tree:root(), context, ranges, row, col, bufnr) then
             return nil, nil, true
           end
         end
