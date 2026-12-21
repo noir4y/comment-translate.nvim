@@ -6,7 +6,9 @@ function M.trim(text)
   if not text then
     return ''
   end
-  return text:match('^%s*(.-)%s*$')
+  -- Splitting the two ends avoids backtracking over runs of interior spaces.
+  local first = text:find('%S')
+  return first and text:match('^.*%S', first) or ''
 end
 
 ---@param lines string[]
@@ -37,7 +39,7 @@ end
 ---@param text string
 ---@return boolean
 function M.is_empty(text)
-  return text == nil or M.trim(text) == ''
+  return not text or not text:find('%S')
 end
 
 ---@param lang string

@@ -67,6 +67,56 @@ describe('PHP template ownership at the request boundary', function()
     )
   end
 
+  -- The full matrix above covers the entry points. Exercise equivalent
+  -- reference spellings and adjacent eligible targets with inner parsers.
+  for _, form in ipairs({
+    {
+      name = 'decimal quote without semicolon',
+      markup = [[<button onclick="open(&#34//sample&#34)">前</button>]],
+    },
+    {
+      name = 'hex quote without semicolon',
+      markup = [[<p style="content: &#x22/* sample */&#x22">前</p>]],
+    },
+    {
+      name = 'legacy quote without semicolon',
+      markup = [[<button onclick="open(&QUOT//sample&QUOT)">前</button>]],
+    },
+    {
+      name = 'quote split across PHP fragments',
+      markup = [[<button onclick='open(&qu<?php ?>ot;//sample")'>前</button>]],
+    },
+    {
+      name = 'Python numeric reference before a string fragment',
+      markup = [[<py-repl>print("前 &#38; # sample")</py-repl>]],
+    },
+    {
+      name = 'JavaScript logical and bitwise operators',
+      markup = [[<button onclick="if (a && (b & c)) { /* sample */ }">前</button>]],
+      expected = 'sample',
+    },
+    {
+      name = 'Python comment with a reference in the opening tag',
+      markup = [[<py-script title="前 &amp; 後">print(1) # sample</py-script>]],
+      expected = 'sample',
+    },
+    {
+      name = 'ordinary attribute near an encoded handler',
+      markup = [[<button title="前 &amp; sample" onclick="open(&quot;hi&quot;)">後</button>]],
+      expected = '前 &amp; sample',
+      targets = { comment = false, string = true },
+    },
+  }) do
+    check({
+      name = form.name,
+      profiles = { 'native', 'separate' },
+      lines = { '<?php ?>' .. form.markup .. '<?php echo 1;' },
+      at = 'sample',
+      targets = form.targets or comments_only,
+      expect = form.expected or false,
+    })
+  end
+
   for _, form in ipairs({
     { name = 'identifier', code = 'const sample = 1; tailCall();', strings = true },
     { name = 'disabled string', code = 'const text = "<!-- sample -->";', strings = false },
@@ -93,6 +143,56 @@ describe('PHP template ownership at the request boundary', function()
     end
   end
 
+  for _, form in ipairs({
+    {
+      name = 'script between two PHP outputs',
+      source = '<script><?php echo 1; ?>; const sample = 1; <?php echo 2; ?></script>',
+    },
+    {
+      name = 'Python between two PHP outputs',
+      source = '<py-script><?php echo 1; ?>; sample(); <?php echo 2; ?></py-script>',
+    },
+    {
+      name = 'event handler between two PHP outputs',
+      source = '<button onclick="f(<?php echo 1; ?>); sample(); g(<?php echo 2; ?>)">ok</button>',
+    },
+    {
+      name = 'inline style between two PHP outputs',
+      source = '<p style="height:<?php echo 1; ?>px; color: sample; width:<?php echo 2; ?>px">ok</p>',
+    },
+    {
+      name = 'ordinary text between two PHP outputs',
+      source = '<p><?php echo 1; ?>sample<?php echo 2; ?></p>',
+      expected = 'sample',
+    },
+    {
+      name = 'conditional style split by PHP output',
+      source = '<main><style><?php if ($a) { ?>a {}</style><?php } else { ?>'
+        .. 'b { content: "<!-- sample -->"; }<?php echo 1; ?></style><?php } ?></main>',
+      targets = comments_only,
+    },
+    {
+      name = 'complete script in a conditional branch',
+      source = '<?php if ($a): ?><script>f();</script><?php else: ?>'
+        .. '<script>g(); /* sample */</script><?php endif; ?>',
+      expected = 'sample',
+    },
+    {
+      name = 'ordinary markup after a split script',
+      source = '<script><?php echo 1; ?>;</script><?php echo 2; ?><p>sample</p>',
+      expected = 'sample',
+    },
+  }) do
+    check({
+      name = form.name,
+      profiles = { 'native', 'separate' },
+      lines = { form.source },
+      at = 'sample',
+      targets = form.targets,
+      expect = form.expected or false,
+    })
+  end
+
   template(
     'Python code containing an HTML-shaped comment',
     '<py-script><!-- sample --></py-script>',
@@ -107,6 +207,60 @@ describe('PHP template ownership at the request boundary', function()
     { comment = true, string = true },
     false
   )
+
+  -- HTML-shaped syntax can divide Python into independently parsed fragments.
+  -- It can truncate a real comment or turn part of a string into a comment.
+  local mixed = [[<py-script title="説明">print("表示"); print(']]
+    .. [[<i title="nested" onclick="/* event */"><script>/* scriptBody */</script></i>]]
+    .. [[')</py-script><p>隣</p>]]
+  local both = { comment = true, string = true }
+  template(
+    'Python nested code element',
+    '<py-script>print("<py-repl># sample</py-repl>")</py-script>',
+    'sample',
+    comments_only,
+    false
+  )
+  template('Python nested title', mixed, 'nested', both, false)
+  template('Python nested event handler', mixed, 'event', both, false)
+  template('Python nested script', mixed, 'scriptBody', both, false)
+  template('Python prefix in a split body', mixed, '表示', both, false)
+  template(
+    'Python complete string',
+    '<py-repl>print("表示")</py-repl>',
+    '表示',
+    both,
+    function(profile)
+      return (profile == 'native' or profile == 'separate') and '表示'
+    end
+  )
+  template(
+    'Python string split by an element',
+    '<py-script>print("<i>prefix</i> # sample")</py-script>',
+    'sample',
+    comments_only,
+    false
+  )
+  template(
+    'Python string split by an HTML comment',
+    '<py-repl>print("<!-- prefix --> # sample")</py-repl>',
+    'sample',
+    comments_only,
+    false
+  )
+  template(
+    'Python comment truncated by an element',
+    '<py-repl>print(1) # sample <i>rest</i></py-repl>',
+    'sample',
+    comments_only,
+    false
+  )
+  template('Python element title', mixed, '説明', both, function(profile)
+    return profile ~= 'PHP only' and '説明'
+  end)
+  template('HTML beside Python', mixed, '隣', both, function(profile)
+    return profile ~= 'PHP only' and '隣'
+  end)
 
   template(
     'HTML outside executable regions remains eligible',

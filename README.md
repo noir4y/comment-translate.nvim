@@ -197,13 +197,34 @@ extracting their contiguous text could include intervening host code.
 With a PHP parser, automatic and manual hover treat markup outside PHP tags
 as a container. Hover submits only enabled targets that an injected parser
 identifies, such as HTML text, a JavaScript comment, or a CSS string.
-Unparsed parts of this markup stay excluded from regex fallback, including
-script and style bodies. Immersive mode continues to skip this markup.
+In these templates, hover treats event handler attributes such as `onclick`,
+inline `style` values, and the contents of `py-script` and `py-repl` elements
+as code. Only a nested parser can select a comment or string within them.
+Executable attributes with potential HTML character references or values
+spanning PHP gaps are withheld because their decoded syntax may differ from
+the raw parse. Python elements require a single uninterrupted text body
+covered by the Python parser. HTML-shaped children and entity-split bodies
+are withheld, including when the parser identifies a target in one fragment.
+Unparsed markup, including script and style bodies, stays excluded from regex
+fallback. Immersive mode continues to skip this markup.
+
+When a PHP `if` or `switch` starts inside a script or style element, the
+HTML parser can join mutually exclusive branches. If it sees a closing tag
+in one branch, hover skips later markup fragments within that conditional.
+This can hide genuine HTML alongside the code. Hover also skips malformed
+HTML fragments parsed separately within these conditionals. For separate HTML
+injections, hover checks the combined context of the owning PHP tree before
+accepting a target. It skips fragments of scripts, styles, executable
+attributes, and Python bodies that span PHP gaps. This context check can
+only exclude targets. Extraction still uses the original injected parse.
 
 When an injected HTML parser identifies a single-line comment, hover and
 immersive mode remove `<!--` and `-->` and trim surrounding whitespace.
-Both preserve markers such as `//` and `#` in the body. In Markdown this
-applies to parsed HTML blocks, inline comments, and HTML code fences.
+Both ignore whitespace-only comments, including those containing only
+non-breaking or full-width spaces, and preserve internal spacing and markers
+such as `//` and `#`. In Markdown this applies to parsed HTML blocks, inline
+comments, and HTML code fences. Hover also recognizes an inline comment
+when the insertion cursor is just after `-->` at the end of the line.
 
 In Vim buffers, `python3` and `py3` heredocs, including `trim`, are also detected
 with older Vim grammars. Detection preserves the buffer text and byte positions.

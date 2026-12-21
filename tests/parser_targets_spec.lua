@@ -794,6 +794,114 @@ describe('parser target request boundary', function()
     end)
   end
 
+  describe('PHP conditional script and style boundaries', function()
+    local function injections(combined)
+      if not require_language('php') or not require_language('html') then
+        return false
+      end
+      query(
+        'php',
+        '((text) @injection.content (#set! injection.language "html")'
+          .. (combined and ' (#set! injection.combined)' or '')
+          .. ')'
+      )
+      query('html', '')
+      return true
+    end
+
+    for _, flow in ipairs({ 'auto', 'manual', 'hover' }) do
+      for _, form in ipairs({
+        { name = 'colon', open = 'if ($a):', alt = 'else:', close = 'endif;' },
+        { name = 'braces', open = 'if ($a) {', alt = '} else {', close = '}' },
+        {
+          name = 'switch',
+          open = 'switch ($a): case 1:',
+          alt = 'break; default:',
+          close = 'endswitch;',
+        },
+      }) do
+        it('withholds split closing tags via ' .. flow .. ' with ' .. form.name, function()
+          if not injections(true) then
+            return
+          end
+          -- An enclosing element can produce erroneous_end_tag without a root error.
+          local style = form.name == 'braces'
+          local closing = style and '</style>' or '</script>'
+          local literal = style and 'b { content: "<!-- 例 -->"; }' or 'const s = "<!-- 例 -->";'
+          fixture('php', {
+            style and '<main><style>' or '<script>',
+            '<?php ' .. form.open .. ' ?>',
+            (style and 'a {}' or 'f();') .. closing,
+            '<?php ' .. form.alt .. ' ?>',
+            style and 'b {}' or 'g();',
+            literal,
+            closing,
+            '<?php ' .. form.close .. ' ?>',
+            style and '<p>後</p></main>' or '<p>後</p>',
+          }, 5, 0)
+          request(flow)
+          expect_child('html')
+          assert.equals(0, #calls)
+          config.setup({ targets = { comment = true, string = false } })
+          vim.api.nvim_win_set_cursor(0, { 6, literal:find('例', 1, true) - 1 })
+          request(flow)
+          assert.equals(0, #calls)
+          config.setup({ targets = { comment = true, string = true } })
+          vim.api.nvim_win_set_cursor(0, { 9, 3 })
+          request(flow)
+          expect_text('後')
+        end)
+      end
+    end
+
+    it('preserves HTML inside a conditional with a later unrelated parse error', function()
+      if not injections(true) then
+        return
+      end
+      fixture('php', { '<?php if ($a): ?>', '<p>前</p>', '<?php endif; ?>', '</div>' }, 2, 3)
+      request('auto')
+      expect_text('前')
+    end)
+
+    it('withholds malformed separately parsed branches', function()
+      if not injections(false) then
+        return
+      end
+      fixture('php', {
+        '<script><?php if ($a): ?>f();</script><?php else: ?>',
+        'g();</script><?php endif; ?>',
+      }, 2, 0)
+      request('auto')
+      expect_child('html')
+      assert.equals(0, #calls)
+    end)
+
+    it('preserves injected comments when the script closes after the conditional', function()
+      if not injections(true) or not require_language('javascript') then
+        return
+      end
+      query(
+        'html',
+        '(script_element (raw_text) @injection.content (#set! injection.language "javascript"))'
+      )
+      fixture('php', {
+        '<script><?php if ($a): ?>',
+        'f();',
+        '<?php else: ?>',
+        '// 後',
+        '<?php endif; ?></script>',
+        '<script>// 続き',
+        '</script>',
+      }, 4, 3)
+      request('auto')
+      expect_text('後')
+      calls = {}
+      vim.api.nvim_win_set_cursor(0, { 6, #'<script>// ' })
+      request('manual')
+      expect_text('続き')
+    end)
+  end)
+
   describe('PHP template markup', function()
     local function template(profile, lines, row, col)
       if not require_language('php') then
@@ -811,6 +919,23 @@ describe('parser target request boundary', function()
         )
         if profile == 'HTML only' then
           query('html', '')
+        elseif profile == 'inline injections' then
+          for _, lang in ipairs({ 'javascript', 'css', 'python' }) do
+            if not require_language(lang) then
+              return false
+            end
+          end
+          query(
+            'html',
+            [[
+            (attribute (attribute_name) @_name (quoted_attribute_value (attribute_value) @injection.content)
+              (#eq? @_name "onclick") (#set! injection.language "javascript"))
+            (attribute (attribute_name) @_name (quoted_attribute_value (attribute_value) @injection.content)
+              (#eq? @_name "style") (#set! injection.language "css"))
+            (element (start_tag (tag_name) @_tag) (text) @injection.content
+              (#any-of? @_tag "py-script" "py-repl") (#set! injection.language "python"))
+          ]]
+          )
         else
           if not require_language('javascript') or not require_language('css') then
             return false
@@ -962,7 +1087,76 @@ describe('parser target request boundary', function()
         request(flow)
         expect_text('本文')
       end)
+
+      for _, profile in ipairs({ 'HTML only', 'inline injections' }) do
+        it('bounds executable HTML content via ' .. flow .. ' with ' .. profile, function()
+          local lines = {
+            '<?php ?>',
+            [[<button title="前" onclick="submit('表示'); /* 補足 */">後</button>]],
+            [[<p style="content: '表示'; /* 補足 */">後</p>]],
+            [[<py-script>print("表示") # 補足</py-script>]],
+            [[<py-repl>print("表示") # 補足</py-repl>]],
+            [[<button ONINPUT="update()">後</button>]],
+            '<?php',
+          }
+          local function column(row, marker)
+            return lines[row]:find(marker, 1, true) - 1
+          end
+          if not template(profile, lines, 2, column(2, 'submit')) then
+            return
+          end
+          request(flow)
+          assert.equals(0, #calls)
+          local html = original_get_parser(bufnr):children().html
+          local injected = profile == 'inline injections'
+          if injected then
+            for _, lang in ipairs({ 'javascript', 'css', 'python' }) do
+              assert.is_true(next(html:children()[lang]:trees()) ~= nil)
+            end
+          else
+            assert.is_nil(next(html:children()))
+          end
+
+          local function at(row, marker, expected)
+            vim.api.nvim_win_set_cursor(0, { row, column(row, marker) })
+            request(flow)
+            if expected then
+              expect_text(expected)
+              calls = {}
+            else
+              assert.equals(0, #calls)
+            end
+          end
+          at(2, '"submit')
+          at(2, '前', '前')
+          at(2, '後', '後')
+          at(3, 'content')
+          at(4, 'print')
+          at(5, 'print')
+          at(6, 'update')
+          for row = 2, 5 do
+            config.setup({ targets = { comment = false, string = true } })
+            at(row, '補足')
+            local body = row == 2 and "'表示'" or '表示'
+            at(row, '表示', injected and body)
+            config.setup({ targets = { comment = true, string = false } })
+            at(row, '表示')
+            at(row, '補足', injected and '補足')
+          end
+          commands.enable_immersive(bufnr)
+          assert.equals(0, #calls)
+        end)
+      end
     end
+
+    it('keeps the host attribute string outside PHP templates', function()
+      local prefix, value = '<button onclick="', 'submit(1)'
+      if not fixture('html', { prefix .. value .. '">前</button>' }, 1, #prefix) then
+        return
+      end
+      request('hover')
+      expect_text(value)
+    end)
   end)
 
   for _, embedded in ipairs({ false, true }) do
@@ -3878,6 +4072,53 @@ describe('parser target request boundary', function()
     end
   end
 
+  for _, flow in ipairs({ 'insert', 'manual' }) do
+    for _, form in ipairs({
+      { name = 'block', line = '<!-- // 本文 #123 -->', expected = true },
+      { name = 'inline', line = '前 <!-- 別 --> 後 <!-- // 本文 #123 -->', expected = true },
+      { name = 'disabled', line = '前 <!-- "quoted" -->', disabled = true },
+      { name = 'tag', line = '前 <a title="link">' },
+      { name = 'code', line = '前 `<!-- code -->`' },
+      { name = 'unparsed', line = '前 <!-- // hidden -->', unparsed = true },
+    }) do
+      it(
+        'checks Markdown HTML at first-use insertion EOL: ' .. form.name .. ', ' .. flow,
+        function()
+          if
+            not require_language('markdown')
+            or not require_language('markdown_inline')
+            or not require_language('html')
+          then
+            return
+          end
+          query(
+            'markdown',
+            [[
+            ((inline) @injection.content (#set! injection.language "markdown_inline"))
+            ((html_block) @injection.content
+              (#set! injection.language "html") (#set! injection.include-children))
+          ]]
+          )
+          query(
+            'markdown_inline',
+            form.unparsed and ''
+              or '((html_tag) @injection.content (#set! injection.language "html") (#set! injection.combined))'
+          )
+          query('html', '')
+          vim.o.virtualedit = 'onemore'
+          config.setup({ targets = { comment = not form.disabled, string = true } })
+          fixture('markdown', { form.line }, 1, #form.line)
+          request(flow)
+          if form.expected then
+            expect_text('// 本文 #123')
+          else
+            assert.equals(0, #calls)
+          end
+        end
+      )
+    end
+  end
+
   it('preserves fallback comment insertion EOL after partial parsed coverage', function()
     if not require_language('markdown') or not require_language('lua') then
       return
@@ -4046,8 +4287,21 @@ describe('parser target request boundary', function()
     end
   end
 
+  local html_padding = vim.fn.nr2char(0x3000) .. ' ' .. vim.fn.nr2char(0x00a0)
+  local padded_body = '// 前' .. html_padding .. string.rep(' ', 5000) .. '後 #123'
   for _, form in ipairs({
     { name = 'block', line = '<!-- 本文 -->', body = '本文' },
+    {
+      name = 'with Unicode padding and a trailing blank comment',
+      line = '<!--'
+        .. html_padding
+        .. padded_body
+        .. html_padding
+        .. '--><!--'
+        .. html_padding
+        .. '-->',
+      body = padded_body,
+    },
     { name = 'compact', line = '<!--本文-->', body = '本文' },
     { name = 'before a blank comment', line = '<!-- 本文 --><!--   -->', body = '本文' },
     { name = 'inline', line = '前 <!-- // 見出し #123 --> 後', body = '// 見出し #123' },
@@ -4093,6 +4347,8 @@ describe('parser target request boundary', function()
       local blank = form.line:gsub(vim.pesc(form.body), '  ', 1)
       vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { blank })
       commands.update_immersive(bufnr)
+      vim.api.nvim_win_set_cursor(0, { 1, col })
+      request('hover')
       assert.equals(0, #calls)
     end)
   end

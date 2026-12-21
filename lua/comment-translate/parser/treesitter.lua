@@ -2,7 +2,6 @@ local M = {}
 
 local config = require('comment-translate.config')
 local regex = require('comment-translate.parser.regex')
-local utils = require('comment-translate.utils')
 
 local comment_node_types = {
   comment = true,
@@ -943,6 +942,9 @@ local function uncovered_ranges(range, coverage)
   return remaining
 end
 
+-- Extend Lua whitespace only for HTML comments, using a multibyte-aware mask.
+local html_comment_whitespace = ' \t\n\v\f\r' .. vim.fn.nr2char(0x00a0) .. vim.fn.nr2char(0x3000)
+
 local function get_target_text(node, bufnr, injected, lang)
   local text = vim.treesitter.get_node_text(node, bufnr)
   local slash_comment = node:type() == 'single_line_comment' or node:type() == 'js_comment'
@@ -961,7 +963,7 @@ local function get_target_text(node, bufnr, injected, lang)
     if injected and lang == 'html' then
       local body = text:match('^<!%-%-(.*)%-%->$')
       if body then
-        return utils.trim(body), 'html_comment'
+        return vim.fn.trim(body, html_comment_whitespace), 'html_comment'
       end
     end
     cleaned = regex.get_comment_at_line(bufnr, range[1], nil, range)
@@ -969,6 +971,161 @@ local function get_target_text(node, bufnr, injected, lang)
     cleaned = regex.get_all_comments(bufnr, range)[range[1]]
   end
   return cleaned or (slash_comment and '' or text)
+end
+
+-- A separately parsed HTML fragment can look like plain text even inside a
+-- script. Reconstruct only the owning PHP tree's HTML regions as a veto.
+-- Never extract from this combined tree or replace the buffer's parser.
+local html_context_cache = setmetatable({}, { __mode = 'k' })
+
+local function php_html_context(bufnr, child, tree, parent_ranges, cache)
+  local trees = child:trees()
+  local first = next(trees)
+  if not next(trees, first) then
+    return tree:root()
+  end
+  local ranges = {}
+  for _, candidate in pairs(trees) do
+    vim.list_extend(ranges, effective_ranges(cache, child, candidate, parent_ranges))
+  end
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local cached = html_context_cache[child]
+  if cached and cached.tick == tick and vim.deep_equal(cached.ranges, ranges) then
+    return cached.root
+  end
+  local ok, root = pcall(function()
+    local region = vim.deepcopy(ranges)
+    table.sort(region, function(a, b)
+      return before(a[1], a[2], b[1], b[2])
+    end)
+    local parser = require('vim.treesitter.languagetree').new(bufnr, 'html', {
+      injections = { html = '' },
+    })
+    parser:set_included_regions({ region })
+    return parser:parse(true)[1]:root()
+  end)
+  if ok then
+    html_context_cache[child] = { tick = tick, ranges = ranges, root = root }
+    return root
+  end
+end
+
+local function script_or_style_at(html, row, col)
+  local node = html:named_descendant_for_range(row, col, row, col)
+  if node and node:type() == 'raw_text' then
+    return node:parent()
+  end
+  if node and (node:type() == 'script_element' or node:type() == 'style_element') then
+    return node
+  end
+end
+
+-- In PHP templates these HTML nodes contain code even if no nested
+-- injection is installed. Let only the embedded parser select a target.
+local function html_code_container(node, bufnr)
+  local container
+  local parent = node:parent()
+  if node:type() == 'quoted_attribute_value' and parent and parent:type() == 'attribute' then
+    local attr = child_of_type(parent, 'attribute_name')
+    local name = attr and vim.treesitter.get_node_text(attr, bufnr):lower()
+    if name and (name == 'style' or name:match('^on[a-z]+$')) then
+      container = node
+    end
+  end
+  -- Python source can parse as nested HTML, even another Python element.
+  -- Keep the outermost owner, excluding its own opening and closing tags.
+  while parent do
+    if parent:type() == 'element' and node:type() ~= 'start_tag' and node:type() ~= 'end_tag' then
+      local opening = child_of_type(parent, 'start_tag')
+      local tag = opening and child_of_type(opening, 'tag_name')
+      local name = tag and vim.treesitter.get_node_text(tag, bufnr):lower()
+      if name == 'py-script' or name == 'py-repl' then
+        container = parent
+      end
+    end
+    node, parent = parent, parent:parent()
+  end
+  return container
+end
+
+local function ambiguous_php_markup(target, html, context, row, col, bufnr)
+  if not context then
+    return true
+  end
+  if context ~= html then
+    -- An isolated HTML text node can also be part of an executable
+    -- attribute or Python element that starts in an earlier fragment.
+    local node = context:named_descendant_for_range(row, col, row, col)
+    local owner = script_or_style_at(context, row, col)
+    if node and not owner then
+      owner = html_code_container(find_target(node, row, col, bufnr) or node, bufnr)
+    end
+    if owner and not contains({ target:range() }, { owner:range() }) then
+      return true
+    end
+  end
+  -- A combined HTML tree joins mutually exclusive branches. If one closed
+  -- an enclosing script/style, the next one's code can look like HTML.
+  local parent = target:parent()
+  while parent do
+    if parent:type() == 'if_statement' or parent:type() == 'switch_statement' then
+      if html:has_error() and contains({ target:range() }, { html:range() }) then
+        return true
+      end
+      local element = script_or_style_at(context, parent:start())
+      if element then
+        local end_row, end_col = element:end_()
+        if before(end_row, end_col, target:start()) then
+          return true
+        end
+      end
+    end
+    parent = parent:parent()
+  end
+  return false
+end
+
+-- The embedded parser sees raw source. HTML may decode a reference into
+-- syntax, and a PHP gap can split a reference or change the quote context.
+local function ambiguous_html_attribute(attribute, bufnr, included)
+  local range = { attribute:range() }
+  for _, region in ipairs(included) do
+    if contains(region, range) then
+      local value = vim.treesitter.get_node_text(attribute, bufnr)
+      if value:find('&#%d') or value:find('&#[xX]%x') or value:find('&%a%w*;') then
+        return true
+      end
+      -- Legacy references can omit the semicolon before punctuation.
+      for name in value:gmatch('&(%a+)%f[^%w=]') do
+        name = name:lower()
+        if name == 'quot' or name == 'amp' or name == 'lt' or name == 'gt' then
+          return true
+        end
+      end
+      return false
+    end
+  end
+  return true
+end
+
+-- Separate injections can parse a suffix of a string as a comment or
+-- truncate an earlier target. Require a single, uninterrupted body.
+local function python_body_range(element, included)
+  if element:named_child_count() ~= 3 then
+    return
+  end
+  local opening, body, closing =
+    element:named_child(0), element:named_child(1), element:named_child(2)
+  if opening:type() ~= 'start_tag' or body:type() ~= 'text' or closing:type() ~= 'end_tag' then
+    return
+  end
+  local row, col = opening:end_()
+  local content = { row, col, closing:start() }
+  for _, region in ipairs(included) do
+    if contains(region, content) then
+      return { body:range() }
+    end
+  end
 end
 
 ---@param bufnr number
@@ -999,7 +1156,7 @@ function M.get_text_at_position(bufnr, row, col)
     -- regions. Gaps belong to the host or a sibling, not this injection.
     return tree_in_regions(range_cache, language_tree, position, parent_ranges)
   end
-  local function resolve(language_tree, parent_ranges, ownership_ranges)
+  local function resolve(language_tree, parent_ranges, ownership_ranges, in_php_markup)
     local tree = tree_at(language_tree, range, parent_ranges)
     local node = tree and tree:root():named_descendant_for_range(row, col, row, col)
     local path_candidate = dockerfile_candidate(language_tree, tree, row, bufnr, dockerfile_cache)
@@ -1008,6 +1165,8 @@ function M.get_text_at_position(bufnr, row, col)
     if withheld then
       return nil, nil, true
     end
+    local lang = language_tree.lang and language_tree:lang()
+    local inline_html_eol = false
     -- Insert-mode EOL lies at a comment's half-open end. Resolve only comments
     -- (or unparsed embedded content) there; do not expand string/code targets.
     if not target and previous_range then
@@ -1029,13 +1188,33 @@ function M.get_text_at_position(bufnr, row, col)
         end
       elseif not previous_target and opaque_range(previous_node) then
         tree, node = previous_tree, previous_node
+      elseif
+        not tree
+        and not previous_target
+        and lang == 'markdown_inline'
+        and previous_node
+        and previous_node:type() == 'html_tag'
+      then
+        -- The inline tree ends before the insertion byte. Retain its ownership
+        -- only to resolve a parsed HTML comment, never the tag or regex fallback.
+        tree, inline_html_eol = previous_tree, true
       end
     end
     local included = effective_ranges(range_cache, language_tree, tree, parent_ranges)
-    local lang = language_tree.lang and language_tree:lang()
     -- PHP's text node spans all markup between PHP tags, including embedded code.
     local php_markup = lang == 'php' and target and target:type() == 'text'
-    if target and not php_markup then
+    local html_code = in_php_markup
+      and lang == 'html'
+      and node
+      and html_code_container(target or node, bufnr)
+    if
+      html_code
+      and html_code:type() == 'quoted_attribute_value'
+      and ambiguous_html_attribute(html_code, bufnr, included)
+    then
+      return nil, nil, true
+    end
+    if target and not php_markup and not html_code then
       if blocked and not safe_prefix_target(target, blocked, included) then
         return nil, nil, true
       end
@@ -1094,16 +1273,31 @@ function M.get_text_at_position(bufnr, row, col)
       child_ownership = region_index(child_ownership)
     end
 
-    -- Host strings/comments retain their existing translation unit and targets.
-    -- Only descend into injections when the host has no eligible category.
+    -- Preserve host targets except for the code containers identified above.
     local child_ranges = language_tree ~= parser and region_index({ included }) or nil
+    if html_code and html_code:type() == 'element' then
+      local python = language_tree:children().python
+      local body = python and python_body_range(html_code, included)
+      if not body or not tree_at(python, body, child_ranges) then
+        return nil, nil, true
+      end
+      return resolve(python, child_ranges, child_ownership)
+    end
     for _, child in pairs(language_tree:children()) do
-      if
-        tree_at(child, range, child_ranges)
+      local child_tree = tree_at(child, range, child_ranges)
         or (previous_range and tree_at(child, previous_range, child_ranges))
-      then
-        if php_markup then
-          local text, kind = resolve(child, child_ranges, child_ownership)
+      if child_tree then
+        if php_markup and child:lang() == 'html' then
+          local context = php_html_context(bufnr, child, child_tree, child_ranges, range_cache)
+          if ambiguous_php_markup(target, child_tree:root(), context, row, col, bufnr) then
+            return nil, nil, true
+          end
+        end
+        if php_markup or inline_html_eol then
+          local text, kind = resolve(child, child_ranges, child_ownership, php_markup)
+          if inline_html_eol and kind ~= 'html_comment' then
+            return nil, nil, true
+          end
           return text, kind, true
         end
         return resolve(child, child_ranges, child_ownership)
