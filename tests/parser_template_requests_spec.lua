@@ -28,6 +28,37 @@ describe('PHP template ownership at the request boundary', function()
 
   local comments_only = { comment = true, string = false }
 
+  local split_title = [[<div <?php ?> title="<!-- sample -->">ok</div>]]
+  for _, strings in ipairs({ false, true }) do
+    check({
+      name = 'comment-shaped attribute after PHP, strings=' .. tostring(strings),
+      profiles = profiles,
+      lines = { split_title },
+      at = 'sample',
+      targets = { comment = true, string = strings },
+      expect = function(profile)
+        return strings and (profile == 'native' or profile == 'HTML only') and '<!-- sample -->'
+      end,
+    })
+  end
+  check({
+    name = 'same category with different text ranges across a PHP gap',
+    profiles = profiles,
+    lines = { '<div>前<?php ?>sample</div>' },
+    at = 'sample',
+    expect = false,
+  })
+  check({
+    name = 'independent comment after an attribute split from its tag',
+    profiles = profiles,
+    lines = { split_title .. '<!-- 隣 -->' },
+    at = '隣',
+    targets = comments_only,
+    expect = function(profile)
+      return profile ~= 'PHP only' and '隣'
+    end,
+  })
+
   local title = [[<p title="<!-- sample -->">ok</p>]]
   template('comment-shaped title with strings disabled', title, 'sample', comments_only, false)
   for _, comments in ipairs({ true, false }) do

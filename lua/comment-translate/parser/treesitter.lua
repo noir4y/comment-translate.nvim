@@ -1021,15 +1021,13 @@ end
 -- Never extract from this combined tree or replace the buffer's parser.
 local html_context_cache = setmetatable({}, { __mode = 'k' })
 
-local function parse_html_context(bufnr, ranges, nested)
+local function parse_regions(bufnr, lang, ranges)
   local ok, root, language_tree = pcall(function()
     local region = vim.deepcopy(ranges)
     table.sort(region, function(a, b)
       return before(a[1], a[2], b[1], b[2])
     end)
-    local parser = require('vim.treesitter.languagetree').new(bufnr, 'html', {
-      injections = not nested and { html = '' } or nil,
-    })
+    local parser = require('vim.treesitter.languagetree').new(bufnr, lang, {})
     parser:set_included_regions({ region })
     return parser:parse(true)[1]:root(), parser
   end)
@@ -1051,13 +1049,13 @@ local function php_html_context(bufnr, child, tree, parent_ranges, cache)
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local cached = html_context_cache[child]
   if cached and cached.tick == tick and vim.deep_equal(cached.ranges, ranges) then
-    return cached.root, ranges
+    return cached.root, ranges, cached.parser
   end
 
-  local root = parse_html_context(bufnr, ranges)
+  local root, parser = parse_regions(bufnr, 'html', ranges)
   if root then
-    html_context_cache[child] = { tick = tick, ranges = ranges, root = root }
-    return root, ranges
+    html_context_cache[child] = { tick = tick, ranges = ranges, root = root, parser = parser }
+    return root, ranges, parser
   end
 end
 
@@ -1264,7 +1262,7 @@ function M.get_text_at_position(bufnr, row, col)
     if not text or not original.range then
       return nil, nil, true
     end
-    local context, ranges = php_html_context(bufnr, child, tree, parents, range_cache)
+    local context, ranges, combined = php_html_context(bufnr, child, tree, parents, range_cache)
     if not context then
       return nil, nil, true
     end
@@ -1275,14 +1273,20 @@ function M.get_text_at_position(bufnr, row, col)
     then
       return nil, nil, true
     end
-    for _, path in ipairs(paths) do
-      local html, projection = parse_html_context(bufnr, path, true)
-      if ambiguous_php_markup(target, html, html, path, boundaries, row, col, bufnr) then
-        return nil, nil, true
-      end
+    local function agrees(projection)
       local projected = {}
       local candidate, category = resolve(projection, parents, owners, true, projected)
-      if candidate ~= text or category ~= kind or not vim.deep_equal(original, projected) then
+      return candidate == text and category == kind and vim.deep_equal(original, projected)
+    end
+    if combined and not agrees(combined) then
+      return nil, nil, true
+    end
+    for _, path in ipairs(paths) do
+      local html, projection = parse_regions(bufnr, 'html', path)
+      if
+        ambiguous_php_markup(target, html, html, path, boundaries, row, col, bufnr)
+        or not agrees(projection)
+      then
         return nil, nil, true
       end
     end
@@ -1448,6 +1452,18 @@ function M.get_text_at_position(bufnr, row, col)
             return nil, nil, true
           end
           return text, kind, true
+        end
+        -- Neovim 0.10 parses a nested capture across gaps in its parent.
+        -- Clipping after parsing cannot undo tokens read from a different arm.
+        if selection and child_ranges then
+          local owned = effective_ranges(range_cache, child, child_tree, child_ranges)
+          if not vim.deep_equal(owned, included_ranges(range_cache, child, child_tree)) then
+            local _, clipped = parse_regions(bufnr, child:lang(), owned)
+            if not clipped then
+              return nil, nil, true
+            end
+            return resolve(clipped, child_ranges, child_ownership, false, selection)
+          end
         end
         return resolve(child, child_ranges, child_ownership, false, selection)
       end
