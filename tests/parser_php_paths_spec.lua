@@ -73,4 +73,84 @@ describe('PHP hover across control flow', function()
     targets = { comment = true, string = false },
     expect = 'sample',
   })
+
+  for _, scope in ipairs({
+    { 'exception', 'try { if ($a) throw new Exception();', 'return; } catch (Exception $e) {}' },
+    { 'function declaration', 'function close_script() {', '}' },
+  }) do
+    check({
+      name = scope[1] .. ' can skip a closing tag',
+      lines = {
+        '<script><?php ' .. scope[2] .. ' ?>f();</script><?php ' .. scope[3] .. ' ?>' .. suffix,
+      },
+      profiles = { 'native', 'separate', 'HTML only' },
+      at = 'sample',
+      targets = { comment = true, string = false },
+      expect = false,
+    })
+    check({
+      name = scope[1] .. ' without embedded markup',
+      lines = { '<?php ' .. scope[2] .. ' ' .. scope[3] .. ' ?><p>sample</p>' },
+      profiles = { 'native', 'separate' },
+      flows = { 'manual' },
+      at = 'sample',
+      expect = 'sample',
+    })
+  end
+
+  for _, gap in ipairs({ '<?= "`" ?>', '<?php echo "`"; ?>' }) do
+    exclude(
+      'PHP output changes JavaScript quoting ' .. (gap:sub(3, 3) == '=' and 'short' or 'long'),
+      '<script>const s = ' .. gap .. '; /* sample */ //`;</script>'
+    )
+  end
+  check({
+    name = 'complete script after a PHP output',
+    lines = { '<?php echo 1; ?><script>/* sample */</script>' },
+    at = 'sample',
+    expect = 'sample',
+  })
+
+  local optional = '<?php if ($a): ?><b></b><?php endif; ?>'
+  for _, case in ipairs({
+    {
+      name = 'repetition can change an enclosing string',
+      source = '<script>const a = `x<?php do { ?>`<?php } while ($a); ?>; /* sample */ //</script>',
+      expected = false,
+    },
+    {
+      name = 'complete script inside a loop',
+      source = '<?php foreach ($xs as $x): ?><script>/* sample */</script><?php endforeach; ?>',
+      expected = 'sample',
+    },
+    {
+      name = 'ordinary HTML after a loop in a script',
+      source = '<script><?php while ($x): ?>f();<?php endwhile; ?></script><p>sample</p>',
+      expected = 'sample',
+    },
+    {
+      name = 'all sixteen paths agree',
+      source = optional:rep(4) .. '<!-- sample -->',
+      expected = 'sample',
+    },
+    {
+      name = 'never accept a partial set of paths',
+      source = optional:rep(5) .. '<!-- sample -->',
+      expected = false,
+    },
+    {
+      name = 'different classifications with both targets enabled',
+      source = '<script>const s = <?php if ($a): ?>`a<?php else: ?>`<?php endif; ?>; /* sample */ //`;</script>',
+      expected = false,
+    },
+  }) do
+    check({
+      name = case.name,
+      lines = { case.source },
+      at = 'sample',
+      targets = { comment = true, string = true },
+      flows = { 'manual' },
+      expect = case.expected,
+    })
+  end
 end)

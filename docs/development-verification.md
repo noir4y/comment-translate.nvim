@@ -37,7 +37,12 @@ withholding behavior and test the adjacent eligible content.
 ## Run the checks
 
 Add request-boundary cases to `tests/parser_requests_spec.lua` or
-`tests/parser_template_requests_spec.lua`. Both use `tests/request_matrix.lua`
+`tests/parser_template_requests_spec.lua`. Use `tests/parser_php_paths_spec.lua`
+for PHP control flow. Include a case where the combined parse and each
+branch parse are valid but classify the same bytes differently. Pair it
+with a target that all paths classify identically.
+
+These specs use `tests/request_matrix.lua`
 to exercise the real entry points with a fake `plenary.job`. The helper checks
 the attempted translation body, request count, and exact text in curl's stdin
 configuration. Checking attempts also catches misclassifications that the
@@ -49,6 +54,7 @@ Run the relevant focused suites, followed by the complete strict suite.
 ```sh
 make test-real-parsers FILE=tests/parser_requests_spec.lua
 make test-real-parsers FILE=tests/parser_template_requests_spec.lua
+make test-real-parsers FILE=tests/parser_php_paths_spec.lua
 make test-real-parsers FILE=tests/parser_targets_spec.lua
 make test-real-parsers FILE=tests/parser_spec.lua
 make test-real-parsers
@@ -64,7 +70,7 @@ Run `make docs` if Vim help changes.
 
 CI already discovers these specs through `make test-real-parsers` on Neovim
 0.10, stable, and nightly. The quick suite cannot verify the pinned query
-configurations. The two request suites report pending without counting their
+configurations. The request suites report pending without counting their
 cases as successful in quick mode.
 
 ## Review and completion

@@ -2,6 +2,7 @@ local M = {}
 
 local config = require('comment-translate.config')
 local regex = require('comment-translate.parser.regex')
+local php_paths = require('comment-translate.parser.php_paths')
 
 local comment_node_types = {
   comment = true,
@@ -1004,20 +1005,20 @@ end
 -- Never extract from this combined tree or replace the buffer's parser.
 local html_context_cache = setmetatable({}, { __mode = 'k' })
 
-local function parse_html_context(bufnr, ranges)
-  local ok, root = pcall(function()
+local function parse_html_context(bufnr, ranges, nested)
+  local ok, root, language_tree = pcall(function()
     local region = vim.deepcopy(ranges)
     table.sort(region, function(a, b)
       return before(a[1], a[2], b[1], b[2])
     end)
     local parser = require('vim.treesitter.languagetree').new(bufnr, 'html', {
-      injections = { html = '' },
+      injections = not nested and { html = '' } or nil,
     })
     parser:set_included_regions({ region })
-    return parser:parse(true)[1]:root()
+    return parser:parse(true)[1]:root(), parser
   end)
   if ok then
-    return root
+    return root, language_tree
   end
 end
 
@@ -1090,107 +1091,7 @@ local function conditional(node)
   return node and (node:type() == 'if_statement' or node:type() == 'switch_statement')
 end
 
-local function append_markup(ranges, interpolation)
-  local text = child_of_type(interpolation, 'text')
-  if text then
-    table.insert(ranges, { text:range() })
-  end
-end
-
--- Keep mutually exclusive paths separate. With no exhaustive alternative,
--- skipping the entire conditional is a possible path. Otherwise each arm
--- must independently close the original container before the cursor.
-local function branch_ranges(statement)
-  local switch = child_of_type(statement, 'switch_block')
-  if
-    not child_of_type(statement, 'else_clause')
-    and not (switch and child_of_type(switch, 'default_statement'))
-  then
-    return { {} }
-  end
-  local arms = {}
-  for child in (switch or statement):iter_children() do
-    local kind = child:type()
-    if kind == 'else_clause' or kind == 'else_if_clause' then
-      child = child_of_type(child, 'colon_block')
-        or child_of_type(child, 'compound_statement')
-        or child
-    end
-    if
-      kind == 'case_statement'
-      or kind == 'default_statement'
-      or kind == 'colon_block'
-      or kind == 'compound_statement'
-      or kind == 'else_clause'
-      or kind == 'else_if_clause'
-    then
-      local arm = {}
-      table.insert(arms, arm)
-      -- Only unconditional markup proves a close.
-      for item in child:iter_children() do
-        if item:type() == 'text_interpolation' then
-          append_markup(arm, item)
-        end
-      end
-    elseif kind == 'text_interpolation' and #arms > 0 then
-      -- The grammar also attaches markup directly to an if or switch.
-      append_markup(arms[#arms], child)
-    end
-  end
-  return #arms > 0 and arms or { {} }
-end
-
--- Prove that the original container ended. A later independent script
--- can have its own eligible nested targets at the cursor.
-local function closed_before(root, owner, row, col)
-  local sr, sc = owner:start()
-  local node = root and root:named_descendant_for_range(sr, sc, sr, sc)
-  while node and node:type() ~= owner:type() do
-    node = node:parent()
-  end
-  if not node then
-    return false
-  end
-  local er, ec = node:end_()
-  if before(row, col, er, ec) then
-    return false
-  end
-  if node:type() == 'quoted_attribute_value' then
-    return not node:has_error()
-  end
-  local closing = child_of_type(node, 'end_tag')
-  return closing and not closing:has_error()
-end
-
-local function code_after_conditional(context, regions, statement, tail, bufnr, row, col)
-  local owner = code_at(context, bufnr, statement:start())
-  if not owner then
-    return false
-  end
-  local end_row, end_col = owner:end_()
-  if not before(end_row, end_col, statement:end_()) then
-    return false
-  end
-  local opening = owner:type() == 'quoted_attribute_value' and owner:parent():parent()
-    or child_of_type(owner, 'start_tag')
-  if not opening then
-    return true
-  end
-  local start_row, start_col = opening:start()
-  local stop_row, stop_col = statement:start()
-  for _, arm in ipairs(branch_ranges(statement)) do
-    local ranges = intersect({ start_row, start_col, stop_row, stop_col }, regions)
-    vim.list_extend(ranges, arm)
-    vim.list_extend(ranges, tail)
-    local alternate = parse_html_context(bufnr, ranges)
-    if not closed_before(alternate, owner, row, col) then
-      return true
-    end
-  end
-  return false
-end
-
-local function ambiguous_php_markup(target, html, context, ranges, row, col, bufnr)
+local function ambiguous_php_markup(target, html, context, ranges, boundaries, row, col, bufnr)
   if not context then
     return true
   end
@@ -1236,16 +1137,21 @@ local function ambiguous_php_markup(target, html, context, ranges, row, col, buf
     end
     node = node:parent()
   end
-  if context ~= html then
-    local owner = code_at(context, bufnr, row, col)
-    if owner and not contains({ target:range() }, { owner:range() }) then
+  local owner = code_at(context, bufnr, row, col)
+  if owner then
+    local span = { owner:range() }
+    if context ~= html and not contains({ target:range() }, span) then
       return true
+    end
+    for _, boundary in ipairs(boundaries) do
+      if not contains(boundary, span) and #intersect(span, { boundary }) > 0 then
+        return true
+      end
     end
   end
   -- A combined HTML tree joins mutually exclusive branches. If one closed
   -- an enclosing code container, the next one's code can look like HTML.
   local parent = target:parent()
-  local tail = { { target:range() } }
   while parent do
     if conditional(parent) then
       if html:has_error() and contains({ target:range() }, { html:range() }) then
@@ -1258,18 +1164,6 @@ local function ambiguous_php_markup(target, html, context, ranges, row, col, buf
           return true
         end
       end
-    end
-    local previous = parent:prev_named_sibling()
-    while previous do
-      if
-        conditional(previous)
-        and code_after_conditional(context, ranges, previous, tail, bufnr, row, col)
-      then
-        return true
-      elseif previous:type() == 'text_interpolation' then
-        append_markup(tail, previous)
-      end
-      previous = previous:prev_named_sibling()
     end
     parent = parent:parent()
   end
@@ -1347,7 +1241,39 @@ function M.get_text_at_position(bufnr, row, col)
     -- regions. Gaps belong to the host or a sibling, not this injection.
     return tree_in_regions(range_cache, language_tree, position, parent_ranges)
   end
-  local function resolve(language_tree, parent_ranges, ownership_ranges, in_php_markup)
+  local resolve
+  local function php_hover(target, child, tree, parents, owners)
+    local original = {}
+    local text, kind = resolve(child, parents, owners, true, original)
+    if not text or not original.range then
+      return nil, nil, true
+    end
+    local context, ranges = php_html_context(bufnr, child, tree, parents, range_cache)
+    if not context then
+      return nil, nil, true
+    end
+    local paths, boundaries = php_paths(target, ranges)
+    if
+      not paths
+      or ambiguous_php_markup(target, tree:root(), context, ranges, boundaries, row, col, bufnr)
+    then
+      return nil, nil, true
+    end
+    for _, path in ipairs(paths) do
+      local html, projection = parse_html_context(bufnr, path, true)
+      if ambiguous_php_markup(target, html, html, path, boundaries, row, col, bufnr) then
+        return nil, nil, true
+      end
+      local projected = {}
+      local candidate, category = resolve(projection, parents, owners, true, projected)
+      if candidate ~= text or category ~= kind or not vim.deep_equal(original, projected) then
+        return nil, nil, true
+      end
+    end
+    return text, kind, true
+  end
+
+  function resolve(language_tree, parent_ranges, ownership_ranges, in_php_markup, selection)
     local tree = tree_at(language_tree, range, parent_ranges)
     local node = tree and tree:root():named_descendant_for_range(row, col, row, col)
     local path_candidate = dockerfile_candidate(language_tree, tree, row, bufnr, dockerfile_cache)
@@ -1424,6 +1350,10 @@ function M.get_text_at_position(bufnr, row, col)
           return nil, nil, true
         end
       end
+      if selection then
+        selection.lang, selection.kind = lang, target:type()
+        selection.range = target_range or { target:range() }
+      end
       if target_range then
         local text = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1]
         return text and text:sub(target_range[2] + 2, target_range[4] - 1), 'string', true
@@ -1472,27 +1402,23 @@ function M.get_text_at_position(bufnr, row, col)
       if not body or not tree_at(python, body, child_ranges) then
         return nil, nil, true
       end
-      return resolve(python, child_ranges, child_ownership)
+      return resolve(python, child_ranges, child_ownership, false, selection)
     end
     for _, child in pairs(language_tree:children()) do
       local child_tree = tree_at(child, range, child_ranges)
         or (previous_range and tree_at(child, previous_range, child_ranges))
       if child_tree then
         if php_markup and child:lang() == 'html' then
-          local context, ranges =
-            php_html_context(bufnr, child, child_tree, child_ranges, range_cache)
-          if ambiguous_php_markup(target, child_tree:root(), context, ranges, row, col, bufnr) then
-            return nil, nil, true
-          end
+          return php_hover(target, child, child_tree, child_ranges, child_ownership)
         end
         if php_markup or inline_html_eol then
-          local text, kind = resolve(child, child_ranges, child_ownership, php_markup)
+          local text, kind = resolve(child, child_ranges, child_ownership, php_markup, selection)
           if inline_html_eol and kind ~= 'html_comment' then
             return nil, nil, true
           end
           return text, kind, true
         end
-        return resolve(child, child_ranges, child_ownership)
+        return resolve(child, child_ranges, child_ownership, false, selection)
       end
     end
 
