@@ -1105,8 +1105,90 @@ local function conditional(node)
   return node and (node:type() == 'if_statement' or node:type() == 'switch_statement')
 end
 
+-- HTML text modes can outlive the element node during Tree-sitter error recovery.
+local text_elements = {
+  title = 'rcdata',
+  textarea = 'rcdata',
+  iframe = 'raw',
+  xmp = 'raw',
+  noembed = 'raw',
+  noframes = 'raw',
+  plaintext = 'raw',
+  noscript = 'unknown',
+}
+
+local function in_html_namespace(tag, bufnr)
+  local ancestor = tag:parent()
+  while ancestor do
+    if ancestor:type() == 'element' then
+      local opening = child_of_type(ancestor, 'start_tag')
+      local name_node = opening and opening ~= tag and child_of_type(opening, 'tag_name')
+      local name = name_node and vim.treesitter.get_node_text(name_node, bufnr):lower()
+      if name == 'svg' or name == 'math' then
+        return false
+      end
+      if name == 'foreignobject' or name == 'desc' or name == 'title' then
+        return true
+      end
+    end
+    ancestor = ancestor:parent()
+  end
+  return true
+end
+
+local function html_text_mode(root, bufnr, row, col)
+  local tags = vim.treesitter.query.parse(
+    'html',
+    '[(start_tag) @open (self_closing_tag) @open (end_tag) @close]'
+  )
+  local active
+  for id, tag in tags:iter_captures(root, bufnr, 0, row + 1) do
+    local er, ec = tag:end_()
+    if before(row, col, er, ec) then
+      break
+    end
+    local name_node = child_of_type(tag, 'tag_name')
+    local name = name_node and vim.treesitter.get_node_text(name_node, bufnr):lower()
+    if
+      not active
+      and tags.captures[id] == 'open'
+      and text_elements[name]
+      and in_html_namespace(tag, bufnr)
+    then
+      active = name
+    elseif active and active ~= 'plaintext' and tags.captures[id] == 'close' and name == active then
+      active = nil
+    end
+  end
+  return text_elements[active]
+end
+
+-- When PHP supplies the whole name, HTML may recover without any start_tag
+-- ancestor. No later closing tag can be matched to an unknown name.
+local function missing_opener(context, ranges, bufnr, row, col)
+  for _, region in ipairs(ranges) do
+    local er, ec = region[3], region[4]
+    if
+      ec > 0
+      and before(er, ec, row, col)
+      and vim.api.nvim_buf_get_text(bufnr, er, ec - 1, er, ec, {})[1] == '<'
+    then
+      local opening = context:named_descendant_for_range(er, ec - 1, er, ec)
+      if
+        not opening
+        or opening:type() ~= 'start_tag'
+        or opening:has_error()
+        or not child_of_type(opening, 'tag_name')
+      then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 local function ambiguous_php_markup(target, html, context, ranges, boundaries, row, col, bufnr)
-  if not context then
+  if not context or missing_opener(context, ranges, bufnr, row, col) then
     return true
   end
   -- A PHP gap in the attribute name can disguise an event handler or style.
@@ -1342,8 +1424,21 @@ function M.get_text_at_position(bufnr, row, col)
     -- PHP's text node spans all markup between PHP tags, including embedded code.
     local php_markup = lang == 'php' and target and target:type() == 'text'
     local html_code, language
+    local literal_text = php_html and tree and html_text_mode(tree:root(), bufnr, row, col)
     if php_html and node then
       html_code, language = html_code_container(target or node, bufnr)
+    end
+    if literal_text then
+      if
+        literal_text == 'unknown'
+        or html_code
+        or not target
+        or (target:type() ~= 'text' and target:type() ~= 'comment')
+        or not contains({ target:range() }, range)
+      then
+        return nil, nil, true
+      end
+      category = 'string'
     end
     if
       html_code
@@ -1374,6 +1469,9 @@ function M.get_text_at_position(bufnr, row, col)
       if selection then
         selection.lang, selection.kind = lang, target:type()
         selection.range = target_range or { target:range() }
+      end
+      if literal_text then
+        return vim.treesitter.get_node_text(target, bufnr), 'string', true
       end
       if target_range then
         local text = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1]

@@ -42,6 +42,12 @@ for PHP control flow. Include a case where the combined parse and each
 branch parse are valid but classify the same bytes differently. Pair it
 with a target that all paths classify identically.
 
+Use `tests/parser_php_html_spec.lua` for HTML text modes and generated
+tag names. Compare identical bytes inside and outside a text element.
+Include a PHP gap that removes the entire tag name. Agreement between
+parses cannot establish ownership when all parses lose the same opener
+or classify the same literal text as a comment.
+
 These specs use `tests/request_matrix.lua`
 to exercise the real entry points with a fake `plenary.job`. The helper checks
 the attempted translation body, request count, and exact text in curl's stdin
@@ -55,6 +61,7 @@ Run the relevant focused suites, followed by the complete strict suite.
 make test-real-parsers FILE=tests/parser_requests_spec.lua
 make test-real-parsers FILE=tests/parser_template_requests_spec.lua
 make test-real-parsers FILE=tests/parser_php_paths_spec.lua
+make test-real-parsers FILE=tests/parser_php_html_spec.lua
 make test-real-parsers FILE=tests/parser_targets_spec.lua
 make test-real-parsers FILE=tests/parser_spec.lua
 make test-real-parsers

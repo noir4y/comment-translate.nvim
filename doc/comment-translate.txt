@@ -370,7 +370,18 @@ the raw parse. Hover skips quoted values when PHP splits an attribute name,
 can supply its prefix, or separates the name from its value. Literal whitespace
 between PHP output and a complete attribute name keeps the name separate.
 Hover also skips content when PHP can supply any part of the opening tag
-name, including its prefix or suffix. The plugin does not evaluate PHP.
+name, including its prefix or suffix. If PHP supplies the entire name
+after a literal <, the parser may lose the opening tag. Hover then
+withholds subsequent markup in that PHP tree because it cannot match a
+closing tag to an unknown name. Earlier targets remain eligible.
+
+Inside HTML title and textarea elements, <!-- example --> is literal
+text. Hover requires targets.string and preserves the markers. The same
+rule applies to literal text in iframe, xmp, noembed, noframes and
+plaintext. Hover skips ambiguous nested code and noscript content.
+SVG titles retain their normal comment handling.
+A real HTML comment after a closing title or textarea tag still follows
+targets.comment.
 
 Python elements require a single uninterrupted text body covered by the
 Python parser. HTML-shaped children and entity-split bodies are withheld
