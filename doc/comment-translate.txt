@@ -369,11 +369,14 @@ spanning PHP gaps are withheld because their decoded syntax may differ from
 the raw parse. Hover skips quoted values when PHP splits an attribute name,
 can supply its prefix, or separates the name from its value. Literal whitespace
 between PHP output and a complete attribute name keeps the name separate.
-Hover also skips content when PHP can supply any part of the opening tag
-name, including its prefix or suffix. If PHP supplies the entire name
-after a literal <, the parser may lose the opening tag. Hover then
-withholds subsequent markup in that PHP tree because it cannot match a
-closing tag to an unknown name. Earlier targets remain eligible.
+Hover checks the source on both sides of PHP gaps, even when HTML
+implicitly closes an element. A gap in an opening tag name blocks its
+body. For a partial name, hover can resume after a matching explicit
+close if the gap is empty PHP or a simple quoted name fragment and the
+remaining element has no attributes, nested markup or further gaps.
+A wholly generated name or a PHP gap inside an end tag blocks subsequent
+markup in that PHP tree. This can also suppress legitimate later comments.
+Earlier targets remain eligible.
 
 Inside HTML title and textarea elements, <!-- example --> is literal
 text. Hover requires targets.string and preserves the markers. The same

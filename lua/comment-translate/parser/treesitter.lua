@@ -1163,32 +1163,62 @@ local function html_text_mode(root, bufnr, row, col)
   return text_elements[active]
 end
 
--- When PHP supplies the whole name, HTML may recover without any start_tag
--- ancestor. No later closing tag can be matched to an unknown name.
-local function missing_opener(context, ranges, bufnr, row, col)
-  for _, region in ipairs(ranges) do
-    local er, ec = region[3], region[4]
-    if
-      ec > 0
-      and before(er, ec, row, col)
-      and vim.api.nvim_buf_get_text(bufnr, er, ec - 1, er, ec, {})[1] == '<'
-    then
-      local opening = context:named_descendant_for_range(er, ec - 1, er, ec)
+-- Recovery can drop an opener (implicit close) or manufacture a closer by
+-- joining fragments. Check the source at every gap before trusting either tree.
+local function uncertain_tag(ranges, bufnr, row, col)
+  local ordered = vim.list_extend({}, ranges)
+  table.sort(ordered, function(a, b)
+    return before(a[1], a[2], b[1], b[2])
+  end)
+  local pending
+  for _, region in ipairs(ordered) do
+    local sr, sc, er, ec = unpack(region)
+    if not before(sr, sc, row, col) then
+      break
+    end
+    local gap = before(er, ec, row, col)
+    if not gap and not pending then
+      break
+    end
+    if not gap then
+      er, ec = row, col
+    end
+    local fragment = table.concat(vim.api.nvim_buf_get_text(bufnr, sr, sc, er, ec, {}), '\n')
+    if pending then
+      -- Resume only for a simple, fully delimited element. Never guess the
+      -- output of an expression or accept an unrelated nested closing tag.
+      local php =
+        table.concat(vim.api.nvim_buf_get_text(bufnr, pending.row, pending.col, sr, sc, {}), '\n')
+      local literal = php:match('^<%?=%s*"([%w%-]+)"%s*%?>$')
+        or php:match("^<%?=%s*'([%w%-]+)'%s*%?>$")
+        or (php:match('^<%?php%s+%?>$') and '')
+      local suffix, close = fragment:match('^([%w%-]*)>[^<]*</([%w%-]+)%s*>')
       if
-        not opening
-        or opening:type() ~= 'start_tag'
-        or opening:has_error()
-        or not child_of_type(opening, 'tag_name')
+        not literal
+        or not suffix
+        or pending.prefix .. suffix == ''
+        or close:lower() == 'plaintext'
+        or (pending.prefix .. literal .. suffix):lower() ~= close:lower()
       then
         return true
       end
+      pending = nil
+    end
+    if gap then
+      if fragment:match('</[^<>]*$') then
+        return true
+      end
+      local prefix = fragment:match('<([^%s/<>]*)$')
+      if prefix and (prefix == '' or prefix:match('^[a-zA-Z]')) then
+        pending = { prefix = prefix, row = er, col = ec }
+      end
     end
   end
-  return false
+  return pending ~= nil
 end
 
 local function ambiguous_php_markup(target, html, context, ranges, boundaries, row, col, bufnr)
-  if not context or missing_opener(context, ranges, bufnr, row, col) then
+  if not context or uncertain_tag(ranges, bufnr, row, col) then
     return true
   end
   -- A PHP gap in the attribute name can disguise an event handler or style.

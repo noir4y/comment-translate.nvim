@@ -48,6 +48,11 @@ Include a PHP gap that removes the entire tag name. Agreement between
 parses cannot establish ownership when all parses lose the same opener
 or classify the same literal text as a comment.
 
+| Boundary rule | Enforcement |
+| --- | --- |
+| An implicit close cannot establish the end of a PHP-generated tag. A closing token must occupy one uninterrupted HTML region. | `parser_php_boundaries_spec.lua` checks lost ancestors, unrelated closes and gaps at both edges and inside end tags in native and separate injections. |
+| Preserve verified neighbors around uncertain tags. | `parser_php_boundaries_spec.lua` checks earlier comments and `parser_template_requests_spec.lua` checks following text after simple matched elements. |
+
 These specs use `tests/request_matrix.lua`
 to exercise the real entry points with a fake `plenary.job`. The helper checks
 the attempted translation body, request count, and exact text in curl's stdin
