@@ -197,9 +197,18 @@ extracting their contiguous text could include intervening host code.
 With a PHP parser, automatic and manual hover treat markup outside PHP tags
 as a container. Hover submits only enabled targets that an injected parser
 identifies, such as HTML text, a JavaScript comment, or a CSS string.
+
+In PHP templates, quoted HTML attributes such as `title` follow
+`targets.string` even if their contents look like HTML comments. For
+a single-line value, hover removes the outer quotes and preserves the
+comment markers and inner quotes.
+
 In these templates, hover treats event handler attributes such as `onclick`,
 inline `style` values, and the contents of `py-script` and `py-repl` elements
 as code. Only a nested parser can select a comment or string within them.
+The JavaScript parser must cover the entire event handler value. The CSS
+parser must cover the entire inline style value. An HTML comment inside
+either attribute cannot by itself trigger translation.
 Executable attributes with potential HTML character references or values
 spanning PHP gaps are withheld because their decoded syntax may differ from
 the raw parse. Hover skips quoted values when PHP splits an attribute name,

@@ -566,7 +566,23 @@ local function dockerfile_candidate(language_tree, tree, row, bufnr, cache)
   return candidate
 end
 
-local function find_target(node, row, col, bufnr, candidate)
+-- Tree-sitter HTML can parse a quoted value as a comment child.
+local function quoted_attribute(node)
+  while node do
+    if node:type() == 'quoted_attribute_value' then
+      return node
+    end
+    node = node:parent()
+  end
+end
+
+local function find_target(node, row, col, bufnr, candidate, php_html)
+  if php_html then
+    local value = quoted_attribute(node)
+    if value then
+      return value, 'string'
+    end
+  end
   if candidate then
     for _, range in ipairs(candidate.quotes) do
       if col >= range[2] and col < range[4] then
@@ -1048,13 +1064,13 @@ end
 -- In PHP templates these HTML nodes contain code even if no nested
 -- injection is installed. Let only the embedded parser select a target.
 local function html_code_container(node, bufnr)
-  local container
+  local container, language
   local parent = node:parent()
   if node:type() == 'quoted_attribute_value' and parent and parent:type() == 'attribute' then
     local attr = child_of_type(parent, 'attribute_name')
     local name = attr and vim.treesitter.get_node_text(attr, bufnr):lower()
     if name and (name == 'style' or name:match('^on[a-z]+$')) then
-      container = node
+      container, language = node, name == 'style' and 'css' or 'javascript'
     end
   end
   -- Python source can parse as nested HTML, even another Python element.
@@ -1066,12 +1082,12 @@ local function html_code_container(node, bufnr)
       local tag = opening and child_of_type(opening, 'tag_name')
       local name = tag and vim.treesitter.get_node_text(tag, bufnr):lower()
       if name == 'py-script' or name == 'py-repl' then
-        container = node
+        container, language = node, 'python'
       end
     end
     child, node = node:type(), node:parent()
   end
-  return container
+  return container, language
 end
 
 local function code_at(html, bufnr, row, col)
@@ -1083,7 +1099,7 @@ local function code_at(html, bufnr, row, col)
     return node
   end
   if node then
-    return html_code_container(find_target(node, row, col, bufnr) or node, bufnr)
+    return html_code_container(quoted_attribute(node) or node, bufnr)
   end
 end
 
@@ -1097,8 +1113,8 @@ local function ambiguous_php_markup(target, html, context, ranges, boundaries, r
   end
   -- A PHP gap in the attribute name can disguise an event handler or style.
   local node = context:named_descendant_for_range(row, col, row, col)
-  local value = node and find_target(node, row, col, bufnr)
-  if value and value:type() == 'quoted_attribute_value' then
+  local value = quoted_attribute(node)
+  if value then
     local attribute = value:parent()
     if attribute then
       local ar, ac = attribute:start()
@@ -1277,12 +1293,13 @@ function M.get_text_at_position(bufnr, row, col)
     local tree = tree_at(language_tree, range, parent_ranges)
     local node = tree and tree:root():named_descendant_for_range(row, col, row, col)
     local path_candidate = dockerfile_candidate(language_tree, tree, row, bufnr, dockerfile_cache)
+    local lang = language_tree.lang and language_tree:lang()
+    local php_html = in_php_markup and lang == 'html'
     local target, category, target_range, withheld =
-      find_target(node, row, col, bufnr, path_candidate)
+      find_target(node, row, col, bufnr, path_candidate, php_html)
     if withheld then
       return nil, nil, true
     end
-    local lang = language_tree.lang and language_tree:lang()
     local inline_html_eol = false
     -- Insert-mode EOL lies at a comment's half-open end. Resolve only comments
     -- (or unparsed embedded content) there; do not expand string/code targets.
@@ -1293,7 +1310,7 @@ function M.get_text_at_position(bufnr, row, col)
       local previous_candidate =
         dockerfile_candidate(language_tree, previous_tree, row, bufnr, dockerfile_cache)
       local previous_target, previous_category, _, previous_withheld =
-        find_target(previous_node, row, col - 1, bufnr, previous_candidate)
+        find_target(previous_node, row, col - 1, bufnr, previous_candidate, php_html)
       if previous_withheld then
         return nil, nil, true
       end
@@ -1320,10 +1337,10 @@ function M.get_text_at_position(bufnr, row, col)
     local included = effective_ranges(range_cache, language_tree, tree, parent_ranges)
     -- PHP's text node spans all markup between PHP tags, including embedded code.
     local php_markup = lang == 'php' and target and target:type() == 'text'
-    local html_code = in_php_markup
-      and lang == 'html'
-      and node
-      and html_code_container(target or node, bufnr)
+    local html_code, language
+    if php_html and node then
+      html_code, language = html_code_container(target or node, bufnr)
+    end
     if
       html_code
       and html_code:type() == 'quoted_attribute_value'
@@ -1364,6 +1381,14 @@ function M.get_text_at_position(bufnr, row, col)
         local text = not target:has_error() and vim.treesitter.get_node_text(target, bufnr)
         return text and text:match('^[bB]?"(.*)"$') or nil, 'string', true
       end
+      if
+        php_html
+        and target:type() == 'quoted_attribute_value'
+        and target:start() == target:end_()
+      then
+        local value = vim.treesitter.get_node_text(target, bufnr)
+        return value:match('^"([^"]*)"$') or value:match("^'([^']*)'$"), 'string', true
+      end
       if is_quoted_node(target) then
         if not is_complete_quoted_node(target) then
           return nil, 'string', true
@@ -1396,13 +1421,19 @@ function M.get_text_at_position(bufnr, row, col)
 
     -- Preserve host targets except for the code containers identified above.
     local child_ranges = language_tree ~= parser and region_index({ included }) or nil
-    if html_code and html_code:type() == 'element' then
-      local python = language_tree:children().python
-      local body = python and python_body_range(html_code, included)
-      if not body or not tree_at(python, body, child_ranges) then
+    if html_code then
+      local embedded = language_tree:children()[language]
+      local body
+      if language == 'python' then
+        body = python_body_range(html_code, included)
+      elseif not html_code:has_error() then
+        local sr, sc, er, ec = html_code:range()
+        body = { sr, sc + 1, er, ec - 1 }
+      end
+      if not embedded or not body or not tree_at(embedded, body, child_ranges) then
         return nil, nil, true
       end
-      return resolve(python, child_ranges, child_ownership, false, selection)
+      return resolve(embedded, child_ranges, child_ownership, false, selection)
     end
     for _, child in pairs(language_tree:children()) do
       local child_tree = tree_at(child, range, child_ranges)

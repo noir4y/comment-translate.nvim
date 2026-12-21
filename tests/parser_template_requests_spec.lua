@@ -28,6 +28,61 @@ describe('PHP template ownership at the request boundary', function()
 
   local comments_only = { comment = true, string = false }
 
+  local title = [[<p title="<!-- sample -->">ok</p>]]
+  template('comment-shaped title with strings disabled', title, 'sample', comments_only, false)
+  for _, comments in ipairs({ true, false }) do
+    template(
+      'comment-shaped title with comments=' .. tostring(comments),
+      title,
+      'sample',
+      { comment = comments, string = true },
+      function(profile)
+        return profile ~= 'PHP only' and '<!-- sample -->'
+      end
+    )
+  end
+  template(
+    'single-quoted title preserves comment markers and inner quotes',
+    [[<p title='<!-- "sample" -->'>ok</p>]],
+    'sample',
+    { comment = false, string = true },
+    function(profile)
+      return profile ~= 'PHP only' and '<!-- "sample" -->'
+    end
+  )
+  for _, attr in ipairs({ 'onclick', 'style' }) do
+    template(
+      'HTML comment inside ' .. attr,
+      '<p ' .. attr .. '="<!-- sample -->">ok</p>',
+      'sample',
+      comments_only,
+      false
+    )
+    template(
+      'partial injection inside ' .. attr,
+      '<p ' .. attr .. '="<!-- 前 --> /* sample */">ok</p>',
+      'sample',
+      comments_only,
+      false
+    )
+  end
+  template(
+    'comment-shaped value after a PHP-generated event prefix',
+    [[<button <?= "on" ?>click="<!-- sample -->">ok</button>]],
+    'sample',
+    { comment = true, string = true },
+    false
+  )
+  template(
+    'HTML comment beside a comment-shaped title',
+    title .. '<!-- 隣 -->',
+    '隣',
+    comments_only,
+    function(profile)
+      return profile ~= 'PHP only' and '隣'
+    end
+  )
+
   for _, form in ipairs({
     {
       lang = 'JavaScript',
