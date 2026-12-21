@@ -202,26 +202,34 @@ inline `style` values, and the contents of `py-script` and `py-repl` elements
 as code. Only a nested parser can select a comment or string within them.
 Executable attributes with potential HTML character references or values
 spanning PHP gaps are withheld because their decoded syntax may differ from
-the raw parse. Python elements require a single uninterrupted text body
-covered by the Python parser. HTML-shaped children and entity-split bodies
-are withheld, including when the parser identifies a target in one fragment.
+the raw parse. Hover also skips quoted values when PHP splits the attribute
+name or separates it from the value. The name could resolve to an event
+handler or an inline style. Python elements require a single uninterrupted
+text body covered by the Python parser. HTML-shaped children and entity-split
+bodies are withheld even if the parser finds a target in one fragment.
 Unparsed markup, including script and style bodies, stays excluded from regex
 fallback. Immersive mode continues to skip this markup.
 
-When a PHP `if` or `switch` starts inside a script or style element, the
-HTML parser can join mutually exclusive branches. If it sees a closing tag
-in one branch, hover skips later markup fragments within that conditional.
-This can hide genuine HTML alongside the code. Hover also skips malformed
-HTML fragments parsed separately within these conditionals. For separate HTML
-injections, hover checks the combined context of the owning PHP tree before
-accepting a target. It skips fragments of scripts, styles, executable
-attributes, and Python bodies that span PHP gaps. This context check can
-only exclude targets. Extraction still uses the original injected parse.
+A PHP `if` or `switch` can split a script, style, Python body, or executable
+attribute. The HTML parser can join mutually exclusive branches. If one
+branch closes the code container, hover skips later fragments within that
+conditional. This can hide genuine HTML alongside the code. Hover also skips
+malformed HTML fragments parsed separately within these conditionals.
+
+A branch can close a script or style and return early. Hover checks the
+markup immediately after the conditional with the original opening tag
+when the branch can be skipped. It excludes code up to the closing tag.
+
+For separate HTML injections, hover checks the combined context of the
+owning PHP tree before accepting a target. It skips fragments of scripts,
+styles, executable attributes, and Python bodies that span PHP gaps.
+Context checks can only exclude targets. Extraction still uses the original
+injected parse.
 
 When an injected HTML parser identifies a single-line comment, hover and
-immersive mode remove `<!--` and `-->` and trim surrounding whitespace.
-Both ignore whitespace-only comments, including those containing only
-non-breaking or full-width spaces, and preserve internal spacing and markers
+immersive mode remove `<!--` and `-->` and trim surrounding Unicode whitespace.
+Both ignore comments that contain only Unicode White_Space characters,
+including em and thin spaces. They preserve internal spacing and markers
 such as `//` and `#`. In Markdown this applies to parsed HTML blocks, inline
 comments, and HTML code fences. Hover also recognizes an inline comment
 when the insertion cursor is just after `-->` at the end of the line.

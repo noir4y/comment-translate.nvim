@@ -117,6 +117,55 @@ describe('PHP template ownership at the request boundary', function()
     })
   end
 
+  local early_return = '<script><?php if ($a): ?>f();</script><?php return; endif; ?>'
+    .. 'const sample = 1;</script>'
+  local events = '<button <?php if ($a): ?>onclick<?php else: ?>onfocus<?php endif; ?>'
+    .. '="sample()">ok</button>'
+  for _, form in ipairs({
+    { name = 'script after an early return', source = early_return },
+    {
+      name = 'PHP comment following an early return',
+      source = early_return:gsub('endif;', 'endif; /* comment */'),
+    },
+    {
+      name = 'Python after a conditional closing tag',
+      source = '<py-script><?php if ($a): ?>f()</py-script><?php else: ?>'
+        .. 'sample()</py-script><?php endif; ?>',
+    },
+    {
+      name = 'handler after a conditional closing quote',
+      source = '<button onclick="<?php if ($a): ?>f();">foo</button><?php else: ?>'
+        .. 'const sample = 1;">bar</button><?php endif; ?>',
+    },
+    { name = 'conditional event name', source = events },
+    {
+      name = 'split style name',
+      source = '<button st<?php ?>yle="color: sample;">ok</button>',
+    },
+  }) do
+    check({
+      name = form.name,
+      profiles = profiles,
+      lines = { form.source },
+      at = 'sample',
+      expect = false,
+    })
+  end
+  for _, form in ipairs({
+    { name = 'return', source = early_return },
+    { name = 'conditional events', source = events },
+  }) do
+    check({
+      name = 'ordinary title after ' .. form.name,
+      profiles = profiles,
+      lines = { form.source .. '<p title="説明">ok</p>' },
+      at = '説明',
+      expect = function(profile)
+        return profile ~= 'PHP only' and '説明'
+      end,
+    })
+  end
+
   for _, form in ipairs({
     { name = 'identifier', code = 'const sample = 1; tailCall();', strings = true },
     { name = 'disabled string', code = 'const text = "<!-- sample -->";', strings = false },
@@ -144,6 +193,12 @@ describe('PHP template ownership at the request boundary', function()
   end
 
   for _, form in ipairs({
+    {
+      name = 'ordinary text after both branches close the script',
+      source = '<script><?php if ($a): ?>f();</script><?php else: ?>'
+        .. 'g();</script><?php endif; ?><p>sample</p>',
+      expected = 'sample',
+    },
     {
       name = 'script between two PHP outputs',
       source = '<script><?php echo 1; ?>; const sample = 1; <?php echo 2; ?></script>',

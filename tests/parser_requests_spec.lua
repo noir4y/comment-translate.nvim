@@ -105,7 +105,7 @@ describe('first-use translation requests', function()
     })
   end
 
-  local padding = vim.fn.nr2char(0x3000) .. ' ' .. vim.fn.nr2char(0x00a0)
+  local padding = vim.fn.list2str({ 0x3000, 0x20, 0x00a0, 0x2003, 0x2009 })
   local blank = '<!--' .. padding .. '-->'
   check({
     name = 'PHP whitespace-only HTML comment',
@@ -128,5 +128,14 @@ describe('first-use translation requests', function()
     at = '説明',
     flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' },
     expect = '// 説明',
+  })
+  local body = '説明' .. padding .. '# 続き'
+  check({
+    name = 'Markdown comment preserves internal Unicode whitespace',
+    ft = 'markdown',
+    lines = { '<!--' .. padding .. body .. padding .. '-->' },
+    at = '説明',
+    flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' },
+    expect = body,
   })
 end)

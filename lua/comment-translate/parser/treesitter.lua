@@ -942,8 +942,10 @@ local function uncovered_ranges(range, coverage)
   return remaining
 end
 
--- Extend Lua whitespace only for HTML comments, using a multibyte-aware mask.
-local html_comment_whitespace = ' \t\n\v\f\r' .. vim.fn.nr2char(0x00a0) .. vim.fn.nr2char(0x3000)
+-- Unicode White_Space applies only to injected HTML comment boundaries.
+local html_comment_whitespace = ' \t\n\v\f\r'
+  .. vim.fn.list2str({ 0x0085, 0x00a0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 })
+  .. vim.fn.list2str(vim.fn.range(0x2000, 0x200a))
 
 local function get_target_text(node, bufnr, injected, lang)
   local text = vim.treesitter.get_node_text(node, bufnr)
@@ -978,6 +980,23 @@ end
 -- Never extract from this combined tree or replace the buffer's parser.
 local html_context_cache = setmetatable({}, { __mode = 'k' })
 
+local function parse_html_context(bufnr, ranges)
+  local ok, root = pcall(function()
+    local region = vim.deepcopy(ranges)
+    table.sort(region, function(a, b)
+      return before(a[1], a[2], b[1], b[2])
+    end)
+    local parser = require('vim.treesitter.languagetree').new(bufnr, 'html', {
+      injections = { html = '' },
+    })
+    parser:set_included_regions({ region })
+    return parser:parse(true)[1]:root()
+  end)
+  if ok then
+    return root
+  end
+end
+
 local function php_html_context(bufnr, child, tree, parent_ranges, cache)
   local trees = child:trees()
   local first = next(trees)
@@ -993,30 +1012,11 @@ local function php_html_context(bufnr, child, tree, parent_ranges, cache)
   if cached and cached.tick == tick and vim.deep_equal(cached.ranges, ranges) then
     return cached.root
   end
-  local ok, root = pcall(function()
-    local region = vim.deepcopy(ranges)
-    table.sort(region, function(a, b)
-      return before(a[1], a[2], b[1], b[2])
-    end)
-    local parser = require('vim.treesitter.languagetree').new(bufnr, 'html', {
-      injections = { html = '' },
-    })
-    parser:set_included_regions({ region })
-    return parser:parse(true)[1]:root()
-  end)
-  if ok then
+
+  local root = parse_html_context(bufnr, ranges)
+  if root then
     html_context_cache[child] = { tick = tick, ranges = ranges, root = root }
     return root
-  end
-end
-
-local function script_or_style_at(html, row, col)
-  local node = html:named_descendant_for_range(row, col, row, col)
-  if node and node:type() == 'raw_text' then
-    return node:parent()
-  end
-  if node and (node:type() == 'script_element' or node:type() == 'style_element') then
-    return node
   end
 end
 
@@ -1034,51 +1034,108 @@ local function html_code_container(node, bufnr)
   end
   -- Python source can parse as nested HTML, even another Python element.
   -- Keep the outermost owner, excluding its own opening and closing tags.
-  while parent do
-    if parent:type() == 'element' and node:type() ~= 'start_tag' and node:type() ~= 'end_tag' then
-      local opening = child_of_type(parent, 'start_tag')
+  local child
+  while node do
+    if node:type() == 'element' and child ~= 'start_tag' and child ~= 'end_tag' then
+      local opening = child_of_type(node, 'start_tag')
       local tag = opening and child_of_type(opening, 'tag_name')
       local name = tag and vim.treesitter.get_node_text(tag, bufnr):lower()
       if name == 'py-script' or name == 'py-repl' then
-        container = parent
+        container = node
       end
     end
-    node, parent = parent, parent:parent()
+    child, node = node:type(), node:parent()
   end
   return container
+end
+
+local function code_at(html, bufnr, row, col)
+  local node = html:named_descendant_for_range(row, col, row, col)
+  if node and node:type() == 'raw_text' then
+    return node:parent()
+  end
+  if node and (node:type() == 'script_element' or node:type() == 'style_element') then
+    return node
+  end
+  if node then
+    return html_code_container(find_target(node, row, col, bufnr) or node, bufnr)
+  end
+end
+
+local function conditional(node)
+  return node and (node:type() == 'if_statement' or node:type() == 'switch_statement')
+end
+
+-- A branch can close the element and return. Parse the following fragment
+-- with the opening tag to check the path that skipped the branch.
+local function code_after_conditional(context, interpolation, target, bufnr, row, col)
+  local previous = interpolation:prev_named_sibling()
+  while previous and previous:type() == 'comment' do
+    previous = previous:prev_named_sibling()
+  end
+  if not conditional(previous) then
+    return false
+  end
+  local switch = child_of_type(previous, 'switch_block')
+  if
+    child_of_type(previous, 'else_clause')
+    or (switch and child_of_type(switch, 'default_statement'))
+  then
+    return false
+  end
+  local owner = code_at(context, bufnr, previous:start())
+  if not owner or (owner:type() ~= 'script_element' and owner:type() ~= 'style_element') then
+    return false
+  end
+  local end_row, end_col = owner:end_()
+  if not before(end_row, end_col, previous:end_()) then
+    return false
+  end
+  local opening = child_of_type(owner, 'start_tag')
+  local alternate = opening
+    and parse_html_context(bufnr, { { opening:range(true) }, { target:range(true) } })
+  return not alternate or code_at(alternate, bufnr, row, col) ~= nil
 end
 
 local function ambiguous_php_markup(target, html, context, row, col, bufnr)
   if not context then
     return true
   end
-  if context ~= html then
-    -- An isolated HTML text node can also be part of an executable
-    -- attribute or Python element that starts in an earlier fragment.
-    local node = context:named_descendant_for_range(row, col, row, col)
-    local owner = script_or_style_at(context, row, col)
-    if node and not owner then
-      owner = html_code_container(find_target(node, row, col, bufnr) or node, bufnr)
+  -- A PHP gap in the attribute name can disguise an event handler or style.
+  local node = context:named_descendant_for_range(row, col, row, col)
+  local value = node and find_target(node, row, col, bufnr)
+  if value and value:type() == 'quoted_attribute_value' then
+    local attribute = value:parent()
+    if attribute and not contains({ target:range() }, { attribute:range() }) then
+      return true
     end
+  end
+  if context ~= html then
+    local owner = code_at(context, bufnr, row, col)
     if owner and not contains({ target:range() }, { owner:range() }) then
       return true
     end
   end
   -- A combined HTML tree joins mutually exclusive branches. If one closed
-  -- an enclosing script/style, the next one's code can look like HTML.
+  -- an enclosing code container, the next one's code can look like HTML.
   local parent = target:parent()
   while parent do
-    if parent:type() == 'if_statement' or parent:type() == 'switch_statement' then
+    if conditional(parent) then
       if html:has_error() and contains({ target:range() }, { html:range() }) then
         return true
       end
-      local element = script_or_style_at(context, parent:start())
+      local element = code_at(context, bufnr, parent:start())
       if element then
         local end_row, end_col = element:end_()
         if before(end_row, end_col, target:start()) then
           return true
         end
       end
+    elseif
+      parent:type() == 'text_interpolation'
+      and code_after_conditional(context, parent, target, bufnr, row, col)
+    then
+      return true
     end
     parent = parent:parent()
   end
