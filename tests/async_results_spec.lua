@@ -42,11 +42,7 @@ describe('async result guards', function()
     autocmds.cleanup_all_timers()
     ui.hover.close()
     ui.virtual_text.clear_all()
-    for _, group in ipairs({
-      'CommentTranslateHover',
-      'CommentTranslateHoverFocus',
-      'CommentTranslateImmersive',
-    }) do
+    for _, group in ipairs({ 'CommentTranslateHover', 'CommentTranslateImmersive' }) do
       vim.api.nvim_del_augroup_by_name(group)
     end
     for _, buf in ipairs({ bufnr, other }) do

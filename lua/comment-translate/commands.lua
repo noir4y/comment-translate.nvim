@@ -8,6 +8,28 @@ local ui = require('comment-translate.ui')
 
 local immersive_state = {}
 local immersive_global_enabled = false
+local pending_starts
+
+-- Autocommands on the same transition can call setup() more than once.
+-- Batch tokens still decide which requests are current when the event ends.
+function M.defer_immersive()
+  if pending_starts then
+    return
+  end
+  pending_starts = {}
+  local function flush()
+    if vim.fn.state('x') ~= '' then
+      vim.defer_fn(flush, 10)
+      return
+    end
+    local pending = pending_starts
+    pending_starts = nil
+    for _, start in pairs(pending) do
+      start()
+    end
+  end
+  vim.schedule(flush)
+end
 
 local function normalize_bufnr(bufnr)
   if type(bufnr) ~= 'number' then
@@ -44,24 +66,14 @@ function M.is_immersive_globally_enabled()
   return immersive_global_enabled
 end
 
-function M.init_immersive_globally(defer_current)
+function M.init_immersive_globally()
   immersive_global_enabled = true
-  if defer_current then
-    return
+  if vim.fn.state('x') ~= '' then
+    M.defer_immersive()
   end
   local bufnr = vim.api.nvim_get_current_buf()
-  local settings = config.config
-  local function start()
-    if
-      immersive_global_enabled
-      and settings == config.config
-      and bufnr == vim.api.nvim_get_current_buf()
-    then
-      M.enable_immersive(bufnr)
-    end
-  end
-  if not ui.hover.defer_automatic(bufnr, start) then
-    start()
+  if not ui.hover.is_hover_buffer(bufnr) then
+    M.enable_immersive(bufnr)
   end
 end
 
@@ -253,25 +265,13 @@ function M.toggle_immersive(bufnr)
   bufnr = normalize_bufnr(bufnr)
   local state = get_state(bufnr)
 
-  if not immersive_global_enabled and not state.enabled then
+  if not state.enabled then
     immersive_global_enabled = true
     M.enable_immersive(bufnr)
     vim.notify('Immersive translation enabled (globally)', vim.log.levels.INFO)
   else
     M.disable_immersive_globally()
     vim.notify('Immersive translation disabled (globally)', vim.log.levels.INFO)
-  end
-end
-
-local function refresh_current_buffer()
-  local bufnr = vim.api.nvim_get_current_buf()
-  if ui.hover.is_hover_buffer(bufnr) then
-    return
-  end
-  if immersive_global_enabled and not M.is_immersive_enabled(bufnr) then
-    M.enable_immersive(bufnr)
-  else
-    M.update_immersive(bufnr)
   end
 end
 
@@ -348,7 +348,11 @@ function M.update_immersive(bufnr)
     end)
   end
 
-  process_next()
+  if pending_starts then
+    pending_starts[bufnr] = process_next
+  else
+    process_next()
+  end
 end
 
 function M.hover_translate_on_demand()
@@ -377,7 +381,7 @@ local function setup_plug_mappings()
     silent = true,
   })
 
-  vim.keymap.set('n', '<Plug>(comment-translate-update)', refresh_current_buffer, {
+  vim.keymap.set('n', '<Plug>(comment-translate-update)', M.update_immersive, {
     desc = 'Comment Translate: Update immersive',
     silent = true,
   })
@@ -400,7 +404,7 @@ function M.setup()
     force = true,
   })
 
-  vim.api.nvim_create_user_command('CommentTranslateUpdate', refresh_current_buffer, {
+  vim.api.nvim_create_user_command('CommentTranslateUpdate', M.update_immersive, {
     desc = 'Update immersive translation',
     force = true,
   })

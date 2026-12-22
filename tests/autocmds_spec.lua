@@ -181,14 +181,6 @@ describe('timer_cleanup', function()
         close = function()
           hover_state.close_calls = hover_state.close_calls + 1
         end,
-        schedule_close = function()
-          hover_state.winid = nil
-        end,
-        on_leave = function() end,
-        on_enter = function() end,
-        defer_automatic = function()
-          return false
-        end,
         bufnr = function()
           return buffer1
         end,
@@ -620,7 +612,6 @@ describe('immersive hover buffer guard', function()
 
   local function reset_groups()
     pcall(vim.api.nvim_del_augroup_by_name, 'CommentTranslateHover')
-    pcall(vim.api.nvim_del_augroup_by_name, 'CommentTranslateHoverFocus')
     pcall(vim.api.nvim_del_augroup_by_name, 'CommentTranslateImmersive')
   end
 
@@ -668,10 +659,9 @@ describe('immersive hover buffer guard', function()
         bufnr = function()
           return hover_bufnr
         end,
-        defer_automatic = function(bufnr)
+        is_hover_buffer = function(bufnr)
           return bufnr == hover_bufnr
         end,
-        forget_result = function() end,
       },
       virtual_text = {
         clear_buf = function() end,

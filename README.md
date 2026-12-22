@@ -142,38 +142,15 @@ disabled.
 
 Calling `setup()` again cancels pending automatic and manual hovers, immersive
 batches, and selection replacements. It clears inline translations in all
-buffers. HTTP requests already sent can finish. The plugin ignores their
-results and keeps previously cached translations.
-
-The plugin closes the hover after the current event. When you return from
-a hover or a split showing its result to the source buffer, automatic
-translation waits for all `WinEnter` and `BufEnter` handlers to finish.
-This includes automatic saves, a window exposed by closing a hover, and
-returning to the original source from a second hover. If those handlers
-call `setup()`, only the final configuration can start a batch there.
-Leaving a regular window starts a separate move. Updating a preview in
-another window does not end the return. A save refreshes only the saved
-buffer if immersive translation is active there.
-
-Before closing the window, the plugin checks that it still displays the
-original, unedited hover buffer. Otherwise, it leaves the window open.
-If a `BufWinLeave` handler edits the buffer while the window closes, the
-buffer stays loaded with those edits and keeps `bufhidden=hide` unless
-the handler chooses a different policy.
-If you display the same buffer in a split or another tab, the plugin keeps
-that window and its buffer. Automatic hover and immersive translation skip
-the original result, even after reloading the same buffer. The plugin
-keeps an in-memory fingerprint until the buffer is wiped. Edited text
-can be translated automatically. Manual translation remains available.
+buffers and leaves an already displayed hover open. HTTP requests already
+sent can finish. The plugin ignores their results and keeps existing cache
+entries.
 
 Each call starts with the defaults. Omitting `translate_service` selects Google.
 If both `immersive.enabled` and `targets.comment` are true, the plugin can send
-comments immediately only if the buffer where `setup()` started is still current.
-Calling `setup()` in a hover or during its creation or removal skips this
-initial translation. Returning directly from a closing hover to the source
-buffer does not start a batch. With immersive mode on, use
-`:CommentTranslateUpdate` to translate the current buffer or
-`:CommentTranslateToggle` to turn the mode off globally.
+comments in the current buffer to the new service immediately. During
+autocommands, the batch waits for the final configuration. Hover results
+are excluded from automatic translation. Other buffers refresh on entry.
 `:CommentTranslateSetup` calls `setup({})`.
 
 ### Translation Targets and Parsing
