@@ -136,17 +136,19 @@ function M.defer_automatic(bufnr, start)
   end
   if not closing then
     local previous = move.popup
-    if not move.destination then
-      local closed = previous.winid and not vim.api.nvim_win_is_valid(previous.winid)
-      move.destination = closed and bufnr or previous.source_bufnr
-    end
-    if bufnr ~= move.destination then
+    -- A save in another buffer can run in the middle of WinEnter. Checking
+    -- that buffer must never end the return to the source.
+    if not previous.sources[bufnr] then
       if previous.winid == vim.api.nvim_get_current_win() then
         return true
       end
-      departure = nil
-      return false
+      -- External closure can expose a window other than the original source.
+      local closed = previous.winid and not vim.api.nvim_win_is_valid(previous.winid)
+      if not closed or (move.destination and move.destination ~= bufnr) then
+        return false
+      end
     end
+    move.destination = bufnr
   end
   -- WinEnter and BufEnter can both configure the destination before focus settles.
   if start then
@@ -178,7 +180,7 @@ local function release_buffer(popup)
     vim.api.nvim_buf_delete(buf, {})
   elseif popup.lines then
     shared_results[buf] = {
-      source_bufnr = popup.source_bufnr,
+      sources = popup.sources,
       count = #popup.lines,
       fingerprint = fingerprint(popup.lines),
     }
@@ -269,6 +271,9 @@ end
 
 function M.reset()
   manual_generation = manual_generation + 1
+  -- An earlier BufLeave handler can call setup() and replace our autocmds
+  -- before they see the departure, including in a retained split.
+  M.on_leave(vim.api.nvim_get_current_buf())
   M.schedule_close()
 end
 
@@ -327,7 +332,13 @@ local function open(popup, previous, lines, opts)
   -- The standard helper can return zero height for a very short split.
   popup_opts.width = math.max(1, popup_opts.width)
   popup_opts.height = math.max(1, popup_opts.height)
-  popup.source_bufnr = vim.api.nvim_get_current_buf()
+  -- A second translation can be requested in a split holding the first.
+  -- Returning to either source is still a return from a translation.
+  local source = vim.api.nvim_get_current_buf()
+  if M.is_shared_result(source) then
+    popup.sources = vim.deepcopy(shared_results[source].sources)
+  end
+  popup.sources[source] = true
   local hover_winid = vim.api.nvim_open_win(popup.bufnr, false, popup_opts)
   popup.winid = hover_winid
   if popup.cancelled or not owns_window(popup) then
@@ -353,7 +364,7 @@ function M.show(text, opts)
   local lines = vim.split(text, '\n')
   local previous = detach()
   local parent = opening
-  local popup = {}
+  local popup = { sources = {} }
   opening = popup
   local ok, err = pcall(open, popup, previous, lines, opts or {})
   opening = parent

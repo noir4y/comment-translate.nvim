@@ -446,8 +446,10 @@ describe('translation work across setup', function()
     'same buffer',
     'split',
     'retained split',
+    'nested result',
     'same window',
     'auto save',
+    'save all',
     'auto hover',
   }) do
     it('waits for the last setup when returning from a hover (' .. path .. ')', function()
@@ -456,9 +458,10 @@ describe('translation work across setup', function()
         vim.cmd.vsplit()
       end
       local manual = path == 'manual' or path == 'same window'
+      local automatic = path == 'auto save' or path == 'save all' or path == 'auto hover'
       local initial = ollama(manual)
       initial.hover.enabled = not manual
-      if path == 'auto save' or path == 'auto hover' then
+      if automatic then
         vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'local a = 1' })
         initial.translate_service = 'google'
         initial.immersive.enabled = true
@@ -480,7 +483,7 @@ describe('translation work across setup', function()
         vim.api.nvim_set_current_win(hover.winid())
         vim.api.nvim_del_autocmd(id)
         assert.equals(0, enters)
-      elseif path == 'auto save' or path == 'auto hover' then
+      elseif automatic then
         vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { '-- 日本語' })
         vim.api.nvim_win_set_cursor(0, { 1, 3 })
         hover.show('popup')
@@ -491,7 +494,11 @@ describe('translation work across setup', function()
           once = true,
           nested = true,
           callback = function()
-            local event = path == 'auto save' and 'BufWritePost' or 'CursorHold'
+            if path == 'save all' then
+              other = vim.api.nvim_create_buf(false, true)
+              vim.api.nvim_exec_autocmds('BufWritePost', { buffer = other })
+            end
+            local event = path == 'auto hover' and 'CursorHold' or 'BufWritePost'
             vim.api.nvim_exec_autocmds(event, { buffer = bufnr })
             vim.wait(40, function()
               return #jobs > 0
@@ -505,13 +512,16 @@ describe('translation work across setup', function()
           assert.is_false(vim.api.nvim_win_is_valid(first))
           assert.equals(second, hover.winid())
           assert.is_true(attempts[2] == 'nested')
-        elseif path == 'split' or path == 'retained split' then
+        elseif path == 'split' or path == 'retained split' or path == 'nested result' then
           vim.cmd.vsplit()
           split, shared = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
           if path == 'retained split' then
             plugin.setup(ollama(false))
           end
           flush()
+          if path == 'nested result' then
+            translated_code()
+          end
         end
       end
       local before = #jobs
@@ -524,7 +534,7 @@ describe('translation work across setup', function()
           end,
         })
       end
-      if path ~= 'auto save' and path ~= 'auto hover' then
+      if not automatic then
         configure(manual and 'BufEnter' or 'WinEnter', {
           immersive = { enabled = true },
           cache = { enabled = false },
@@ -557,6 +567,33 @@ describe('translation work across setup', function()
       )
     end)
   end
+
+  it('guards shared results when an earlier BufLeave handler calls setup', function()
+    plugin.setup(ollama(false))
+    translated_code()
+    vim.cmd.vsplit()
+    local buf = vim.api.nvim_get_current_buf()
+    plugin.setup(ollama(false))
+    flush()
+    local configured = false
+    vim.api.nvim_create_autocmd('BufLeave', {
+      buffer = buf,
+      once = true,
+      callback = function()
+        plugin.setup({ immersive = { enabled = true } })
+        configured = true
+      end,
+    })
+    plugin.setup(ollama(false))
+    flush()
+    vim.api.nvim_set_current_buf(bufnr)
+    flush()
+    vim.api.nvim_win_close(0, false)
+    vim.api.nvim_buf_delete(buf, {})
+    assert.is_true(configured)
+    assert.equals(1, #attempts)
+    assert.equals(1, #jobs)
+  end)
 
   for _, event in ipairs({ 'BufNew', 'FileType', 'WinNew', 'BufWinEnter', 'WinClosed' }) do
     it('cancels an unfinished hover when ' .. event .. ' calls setup', function()
