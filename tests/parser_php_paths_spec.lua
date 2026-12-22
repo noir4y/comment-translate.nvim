@@ -49,6 +49,145 @@ describe('PHP hover across control flow', function()
       .. '<script>f();</script><?php return; endswitch; ?>'
       .. suffix
   )
+  local function script_gap(start, gap, finish)
+    return '<?php '
+      .. start
+      .. " ?><script>const s = '<?php "
+      .. gap
+      .. " ?>';</script><?php "
+      .. finish
+      .. " ?><!-- sample --><!-- '; </script> -->"
+  end
+  local foreach = 'foreach ($xs as $x) {'
+  exclude('break skips a loop close', script_gap(foreach, 'if ($x) break;', '}'))
+  exclude('break skips a switch close', script_gap('switch ($x) { case 1:', 'if ($x) break;', '}'))
+  exclude(
+    'continue skips a loop close',
+    script_gap('while ($a):', 'if ($x): continue; endif;', 'endwhile;')
+  )
+  for _, jump in ipairs({ 'break', 'continue' }) do
+    exclude(
+      jump .. ' skips two levels',
+      script_gap(foreach, 'switch ($x) { case 1: if ($a) ' .. jump .. ' 2; }', '}')
+    )
+  end
+  for _, jump in ipairs({ 'break', 'continue', 'break 1', 'continue 1' }) do
+    exclude(
+      jump .. ' in a try block skips a loop close',
+      script_gap(foreach, 'try { if ($x) ' .. jump .. '; } finally {}', '}')
+    )
+  end
+  for _, jump in ipairs({ 'break', 'continue' }) do
+    exclude(
+      jump .. ' nested in a declaration',
+      script_gap(foreach, 'declare(ticks=1) { if ($x) ' .. jump .. '; }', '}')
+    )
+  end
+  for _, jump in ipairs({ '', 'continue;' }) do
+    local loop = "<?php foreach ($xs as $x) { if (!$x) { ?><!-- </textarea><script>const s = ' -->"
+      .. '<?php break; } ?><textarea><?php '
+      .. jump
+      .. " } ?></textarea><!-- sample --><!-- '; </script> -->"
+    for _, earlier in ipairs({ true, false }) do
+      check({
+        name = 'changing text modes on a later iteration ' .. #jump .. ' earlier=' .. tostring(
+          earlier
+        ),
+        lines = { '<!-- 隣 -->' .. loop },
+        at = earlier and '隣' or 'sample',
+        profiles = { 'native', 'separate' },
+        targets = { comment = true, string = false },
+        expect = earlier and '隣',
+      })
+    end
+  end
+  for i, body in ipairs({
+    '<!-- sample -->',
+    "<!-- </textarea><script>const s = ' --><!-- sample --><!-- '; </script> -->",
+  }) do
+    for _, conditional in ipairs({ false, true }) do
+      local close = conditional and '<?php if ($reset) { ?></textarea><?php } ?>' or '</textarea>'
+      check({
+        name = 'previous iteration without the target ' .. i .. ' conditional=' .. tostring(
+          conditional
+        ),
+        lines = {
+          '<?php foreach ($xs as $x) { if (!$x) { ?>'
+            .. body
+            .. '<?php break; } ?><textarea>'
+            .. close
+            .. '<?php } ?>',
+        },
+        at = 'sample',
+        profiles = { 'native', 'separate' },
+        targets = { comment = true, string = false },
+        expect = not conditional and 'sample',
+      })
+    end
+  end
+  local close_script = "<!-- '; </script> -->"
+  local next_iteration = '<!-- sample -->' .. close_script
+  for _, jump in ipairs({
+    { 'continue', 'if ($x) continue;' },
+    { 'continue across a switch', 'switch ($x) { case 1: continue 2; }' },
+  }) do
+    exclude(
+      jump[1] .. ' can leave a script open for the next iteration',
+      '<?php '
+        .. foreach
+        .. ' ?>'
+        .. next_iteration
+        .. "<script>const s = '<?php "
+        .. jump[2]
+        .. " ?>';</script><?php } ?>"
+        .. close_script
+    )
+  end
+  exclude(
+    'another branch can leave a script open for the next iteration',
+    '<?php '
+      .. foreach
+      .. " if ($x) { ?><script>const s = '<?php continue; } ?>"
+      .. next_iteration
+      .. '<?php } ?>'
+      .. close_script
+  )
+  for _, case in ipairs({
+    {
+      'repeated PHP-only jumps do not consume distinct markup paths',
+      '<?php ' .. ('while ($a) { if ($x) break; } '):rep(5) .. ' ?><!-- sample -->',
+    },
+    {
+      'a leading continue has no markup to carry over',
+      '<?php ' .. foreach .. ' if ($x) continue; ?><!-- sample --><?php } ?>',
+    },
+    {
+      'inner switch exits before a loop close',
+      script_gap(foreach, 'switch ($x) { case 1: break; }', '}'),
+    },
+    {
+      'a switch in a try block does not exit the outer loop',
+      script_gap(foreach, 'try { switch ($x) { case 1: break; } } finally {}', '}'),
+    },
+    {
+      'only the arm without an opener breaks',
+      script_gap(foreach .. ' if ($a) {', '} else { break; }', '}'),
+    },
+    {
+      'a target after a conditional break',
+      '<?php ' .. foreach .. ' if ($x) break; ?><!-- sample --><?php } ?>',
+    },
+  }) do
+    check({
+      name = case[1],
+      lines = { case[2] },
+      profiles = { 'native', 'separate' },
+      flows = { 'manual' },
+      at = 'sample',
+      targets = { comment = true, string = false },
+      expect = 'sample',
+    })
+  end
   for _, loop in ipairs({
     { 'foreach', 'foreach ($items as $i):', 'endforeach;' },
     { 'while', 'while ($a) {', '}' },

@@ -328,6 +328,42 @@ describe('timer_cleanup', function()
     assert.same({ 'translated A' }, hover_state.shown)
   end)
 
+  it('cancels pending translation without parsing on movement when no hover is open', function()
+    ui.hover.bufnr = function() end
+    local calls = 0
+    parser.get_text_at_cursor = function()
+      calls = calls + 1
+    end
+    trigger_autocmd('CursorHold')
+    trigger_autocmd('CursorMoved')
+    trigger_autocmd('CursorMovedI')
+    trigger_timer(timers[1])
+    for i = 1, #deferred_callbacks do
+      trigger_deferred(i)
+    end
+    assert.is_true(timers[1].closed)
+    assert.equals(0, calls)
+  end)
+
+  it('only checks the latest move for the same hover', function()
+    local calls = 0
+    parser.get_text_at_cursor = function()
+      calls = calls + 1
+      return 'comment A'
+    end
+    trigger_autocmd('CursorMoved')
+    trigger_autocmd('CursorMovedI')
+    trigger_deferred(1)
+    trigger_deferred(2)
+    assert.equals(1, calls)
+    trigger_autocmd('CursorMoved')
+    ui.hover.bufnr = function()
+      return buffer2
+    end
+    trigger_deferred(3)
+    assert.equals(1, calls)
+  end)
+
   -- T1 represents a timer-triggered hover with translation results displayed.
   it('cleans timer before T1 when cursor moves to code', function()
     set_source_position(POS.comment_a)

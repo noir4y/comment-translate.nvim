@@ -41,6 +41,54 @@ describe('PHP HTML text ownership', function()
     end
   end
 
+  for _, case in ipairs({
+    { 'script', '<script>const s = "</script-item>', '";</script>' },
+    { 'style', '<style>a{content:"</stylesheet>', '"}</style>' },
+    { 'detached element', '<script>const s = "</script-item><p>', '</p>";</script>' },
+    { 'invalid delimiter', '<script>const s = "</script_>', '";</script>' },
+    { 'missing closer', '<style>a{content:"</style-x>', '"}' },
+    { 'nested script', '<script>const s = "</script-x><script>', '</script>";</script>' },
+    { 'double escaped script', '<script>const s = "<!--<script></script>', '-->";</script>' },
+    { 'mixed case escape', '<script>const s = "<!--<ScrIpt >x</SCRIPT>', '";</script>' },
+    { 'split escape', '<script>const s = "<!<?php ?>--<script></script>', '-->";</script>' },
+    { 'text mode', '<textarea></textarea!>', '</textarea>' },
+  }) do
+    check({
+      name = 'recovered markup in ' .. case[1],
+      profiles = { 'HTML only', 'native', 'separate' },
+      lines = { case[2] .. literal .. case[3] },
+      at = 'sample',
+      targets = comments,
+      expect = false,
+    })
+  end
+  for i, body in ipairs({
+    '<!--<script></script><!-- 前 -->-->',
+    '<!-- --> <script>',
+    '<!--<script>-->',
+  }) do
+    check({
+      name = 'real comment after escaped script data ' .. i,
+      profiles = { 'native', 'separate' },
+      lines = { '<script>const s = "' .. body .. '";</script>' .. literal },
+      at = 'sample',
+      targets = comments,
+      expect = 'sample',
+    })
+  end
+  for _, tag in ipairs({ 'script', 'style' }) do
+    check({
+      name = 'comment after a verified ' .. tag .. ' end tag',
+      profiles = { 'HTML only', 'native', 'separate' },
+      lines = {
+        '<' .. tag .. '>x="</' .. tag .. '-item><!-- 前 -->";</' .. tag .. ' >' .. literal,
+      },
+      at = 'sample',
+      targets = comments,
+      expect = 'sample',
+    })
+  end
+
   for _, tag in ipairs({ 'textarea', 'title', 'TeXtArEa', 'TITLE' }) do
     local attrs = tag:lower() == tag and '' or ' id="前"'
     local lines = { '<' .. tag .. attrs .. '>' .. literal .. '</' .. tag .. '><!-- 隣 -->' }
