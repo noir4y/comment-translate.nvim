@@ -147,8 +147,13 @@ ignores their results and keeps previously cached translations.
 
 Each call starts with the defaults. Omitting `translate_service` selects Google.
 If both `immersive.enabled` and `targets.comment` are true, the plugin can send
-comments in the current buffer to the new service immediately. Other buffers
-refresh when you enter them. `:CommentTranslateSetup` calls `setup({})`.
+comments immediately only if the buffer where `setup()` started is still current.
+Calling `setup()` in a hover or while creating one skips this initial translation.
+The plugin closes a focused hover after the current event so your `BufEnter`
+handlers can configure the source buffer. Closing the hover alone does not
+start a batch. With immersive mode on, use `:CommentTranslateUpdate` to translate
+the current buffer or `:CommentTranslateToggle` to turn the mode off globally.
+`:CommentTranslateSetup` calls `setup({})`.
 
 ### Translation Targets and Parsing
 

@@ -2,8 +2,9 @@ local M = {}
 
 local buffer_revision = require('comment-translate.buffer_revision')
 
-local hover_bufnr = nil
-local hover_winid = nil
+local active
+local opening
+local hover_buffers = {}
 
 local manual_generation = 0
 
@@ -27,60 +28,109 @@ function M.begin_manual_request()
 end
 
 function M.bufnr()
-  return hover_bufnr
+  return active and active.bufnr
+end
+
+local function owns_window(popup)
+  return popup.winid
+    and vim.api.nvim_win_is_valid(popup.winid)
+    and vim.api.nvim_win_get_buf(popup.winid) == popup.bufnr
 end
 
 function M.winid()
-  return hover_winid
+  if active and owns_window(active) then
+    return active.winid
+  end
 end
 
 function M.is_hover_window(winid)
-  return hover_winid ~= nil and winid == hover_winid and vim.api.nvim_win_is_valid(hover_winid)
+  return winid ~= nil and winid == M.winid()
 end
 
 function M.is_hover_buffer(bufnr)
-  return hover_bufnr ~= nil and bufnr == hover_bufnr and vim.api.nvim_buf_is_valid(hover_bufnr)
+  return hover_buffers[bufnr] == true and vim.api.nvim_buf_is_valid(bufnr)
+end
+
+function M.defer_immersive(bufnr)
+  return opening ~= nil or M.closing == 'cleanup' or M.is_hover_buffer(bufnr)
+end
+
+local function close_resource(reason, close, ...)
+  local previous = M.closing
+  M.closing = reason
+  local ok, err = pcall(close, ...)
+  M.closing = previous
+  if not ok then
+    error(err)
+  end
+end
+
+local function dispose(popup)
+  if owns_window(popup) and not vim.bo[popup.bufnr].modified then
+    local focused = popup.winid == vim.api.nvim_get_current_win()
+    close_resource(
+      focused and 'restore_focus' or 'cleanup',
+      vim.api.nvim_win_close,
+      popup.winid,
+      false
+    )
+  end
+  if vim.api.nvim_buf_is_valid(popup.bufnr) and not vim.bo[popup.bufnr].modified then
+    close_resource('cleanup', vim.api.nvim_buf_delete, popup.bufnr, {})
+  end
+  hover_buffers[popup.bufnr] = nil
+end
+
+local function detach()
+  if opening then
+    opening.cancelled = true
+  end
+  local popup = active
+  active = nil
+  return popup
 end
 
 function M.reset()
   manual_generation = manual_generation + 1
-  M.close()
+  local popup = detach()
+  if not popup then
+    return
+  end
+  if not owns_window(popup) or popup.winid ~= vim.api.nvim_get_current_win() then
+    dispose(popup)
+    return
+  end
+  -- Let the enclosing BufEnter finish so the source buffer's BufEnter can run.
+  vim.schedule(function()
+    dispose(popup)
+  end)
 end
 
 function M.close()
-  local winid = hover_winid
-  local bufnr = hover_bufnr
-  hover_winid = nil
-  hover_bufnr = nil
-
-  if winid and vim.api.nvim_win_is_valid(winid) then
-    vim.api.nvim_win_close(winid, true)
-  end
-  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-    vim.api.nvim_buf_delete(bufnr, { force = true })
+  local popup = detach()
+  if popup then
+    dispose(popup)
   end
 end
 
----@param text string
----@param opts? table
-function M.show(text, opts)
-  opts = opts or {}
-
-  M.close()
-
-  if not text or text == '' then
+local function open(popup, previous, lines, opts)
+  if previous then
+    dispose(previous)
+  end
+  if popup.cancelled then
     return
   end
-
-  local lines = vim.split(text, '\n')
-  if #lines == 0 then
+  popup.bufnr = vim.api.nvim_create_buf(false, true)
+  hover_buffers[popup.bufnr] = true
+  if popup.cancelled then
     return
   end
-
-  hover_bufnr = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_lines(hover_bufnr, 0, -1, false, lines)
-  vim.bo[hover_bufnr].filetype = 'markdown'
-  vim.bo[hover_bufnr].buftype = 'nofile'
+  vim.api.nvim_buf_set_lines(popup.bufnr, 0, -1, false, lines)
+  vim.bo[popup.bufnr].filetype = 'markdown'
+  if popup.cancelled then
+    return
+  end
+  vim.bo[popup.bufnr].buftype = 'nofile'
 
   local max_width = math.floor(vim.o.columns * 0.8)
   local max_height = math.floor(vim.o.lines * 0.6)
@@ -104,13 +154,43 @@ function M.show(text, opts)
   -- The standard helper can return zero height for a very short split.
   popup_opts.width = math.max(1, popup_opts.width)
   popup_opts.height = math.max(1, popup_opts.height)
-  hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_opts)
+  local hover_winid = vim.api.nvim_open_win(popup.bufnr, false, popup_opts)
+  popup.winid = hover_winid
+  if popup.cancelled or not owns_window(popup) then
+    return
+  end
 
   vim.wo[hover_winid].wrap = true
   vim.wo[hover_winid].number = false
   vim.wo[hover_winid].relativenumber = false
   vim.wo[hover_winid].cursorline = false
   vim.wo[hover_winid].winhighlight = 'Normal:NormalFloat'
+end
+
+---@param text string
+---@param opts? table
+function M.show(text, opts)
+  if not text or text == '' then
+    M.close()
+    return
+  end
+
+  -- Autocommands can call setup() or show() again before Nvim returns a handle.
+  local lines = vim.split(text, '\n')
+  local previous = detach()
+  local parent = opening
+  local popup = {}
+  opening = popup
+  local ok, err = pcall(open, popup, previous, lines, opts or {})
+  opening = parent
+  if ok and not popup.cancelled and owns_window(popup) then
+    active = popup
+  elseif popup.bufnr then
+    dispose(popup)
+  end
+  if not ok then
+    error(err)
+  end
 end
 
 return M

@@ -170,7 +170,7 @@ function M.setup_hover(config, parser, translate, ui)
     callback = function(args)
       cleanup_timer(args.buf)
       local hover_bufnr = ui.hover.bufnr()
-      if hover_bufnr and hover_bufnr ~= args.buf then
+      if hover_bufnr and not is_hover_buffer(ui, args.buf) then
         ui.hover.close()
       end
     end,
@@ -194,7 +194,7 @@ function M.setup_immersive(commands, ui)
     group = immersive_group,
     callback = function()
       local bufnr = vim.api.nvim_get_current_buf()
-      if is_hover_buffer(ui, bufnr) then
+      if ui.hover.closing or is_hover_buffer(ui, bufnr) then
         return
       end
 
