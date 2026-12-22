@@ -119,7 +119,7 @@ local function get_visual_selection_range()
   local mode = vim.fn.mode()
 
   if mode:match('[vV\22]') then
-    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
+    vim.cmd('normal! \27')
   end
 
   local start_pos = vim.api.nvim_buf_get_mark(bufnr, '<')

@@ -108,6 +108,10 @@ vim.keymap.set('n', '<leader>th', '<cmd>CommentTranslateHover<CR>', { silent = t
 :CommentTranslateReplace
 ```
 
+The Visual mapping (`<leader>tr` by default) sends only the text selected
+when it runs. Later motions in a macro leave that range unchanged. If you
+edit the buffer before the translation returns, the plugin skips replacement.
+
 Characterwise (`v`), linewise (`V`), and Visual Block (`Ctrl-V`) selections are
 supported. Characterwise selections preserve UTF-8 character boundaries and
 respect the `selection` option (`inclusive`, `exclusive`, or `old`).
