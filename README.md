@@ -149,8 +149,9 @@ entries.
 Each call starts with the defaults. Omitting `translate_service` selects Google.
 If both `immersive.enabled` and `targets.comment` are true, the plugin can send
 comments in the current buffer to the new service immediately. During
-autocommands, the batch waits for the final configuration. Hover results
-are excluded from automatic translation. Other buffers refresh on entry.
+autocommands, the batch waits for the final configuration. Calling `setup()`
+while leaving a hover skips the initial batch in the document you return
+to. Use `:CommentTranslateUpdate` to refresh it. Other buffers refresh on entry.
 `:CommentTranslateSetup` calls `setup({})`.
 
 ### Translation Targets and Parsing

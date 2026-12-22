@@ -9,6 +9,7 @@ local ui = require('comment-translate.ui')
 local immersive_state = {}
 local immersive_global_enabled = false
 local pending_starts
+local skip_entry = false
 
 -- Autocommands on the same transition can call setup() more than once.
 -- Batch tokens still decide which requests are current when the event ends.
@@ -24,6 +25,7 @@ function M.defer_immersive()
     end
     local pending = pending_starts
     pending_starts = nil
+    skip_entry = false
     for _, start in pairs(pending) do
       start()
     end
@@ -68,11 +70,15 @@ end
 
 function M.init_immersive_globally()
   immersive_global_enabled = true
+  local bufnr = vim.api.nvim_get_current_buf()
+  local in_hover = ui.hover.is_hover_buffer(bufnr)
   if vim.fn.state('x') ~= '' then
     M.defer_immersive()
+    -- A setup in the result's BufLeave must not send the document
+    -- entered by the same operation to the new provider.
+    skip_entry = in_hover
   end
-  local bufnr = vim.api.nvim_get_current_buf()
-  if not ui.hover.is_hover_buffer(bufnr) then
+  if not in_hover then
     M.enable_immersive(bufnr)
   end
 end
@@ -82,7 +88,7 @@ function M.enable_immersive(bufnr)
   bufnr = normalize_bufnr(bufnr)
   local state = get_state(bufnr)
 
-  if state.enabled then
+  if state.enabled or skip_entry then
     return
   end
 
@@ -253,6 +259,7 @@ end
 
 function M.disable_immersive_globally()
   immersive_global_enabled = false
+  skip_entry = false
   ui.virtual_text.clear_all()
 
   for _, state in pairs(immersive_state) do
@@ -265,7 +272,7 @@ function M.toggle_immersive(bufnr)
   bufnr = normalize_bufnr(bufnr)
   local state = get_state(bufnr)
 
-  if not state.enabled then
+  if not immersive_global_enabled and not state.enabled then
     immersive_global_enabled = true
     M.enable_immersive(bufnr)
     vim.notify('Immersive translation enabled (globally)', vim.log.levels.INFO)
@@ -280,7 +287,11 @@ function M.update_immersive(bufnr)
   local state = get_state(bufnr)
 
   if not state.enabled then
-    return
+    -- An explicit update can start a buffer whose initial entry was skipped.
+    if not immersive_global_enabled or ui.hover.is_hover_buffer(bufnr) then
+      return
+    end
+    state.enabled = true
   end
 
   if not vim.api.nvim_buf_is_valid(bufnr) then

@@ -199,19 +199,11 @@ function M.setup_immersive(commands, ui)
     end,
   })
 
-  -- A setup called from a result's BufLeave must not start its new
-  -- provider in the document entered by that same operation.
-  local skip_entry = is_hover_buffer(ui, vim.api.nvim_get_current_buf()) and vim.fn.state('x') ~= ''
-  if skip_entry then
-    vim.schedule(function()
-      skip_entry = false
-    end)
-  end
   vim.api.nvim_create_autocmd('BufEnter', {
     group = immersive_group,
     callback = function()
       local bufnr = vim.api.nvim_get_current_buf()
-      if skip_entry or is_hover_buffer(ui, bufnr) then
+      if is_hover_buffer(ui, bufnr) then
         return
       end
 
