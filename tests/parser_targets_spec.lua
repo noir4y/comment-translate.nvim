@@ -145,6 +145,7 @@ describe('parser target request boundary', function()
       hover = {
         close = function() end,
         on_leave = function() end,
+        on_enter = function() end,
         defer_automatic = function()
           return false
         end,
@@ -172,6 +173,7 @@ describe('parser target request boundary', function()
   after_each(function()
     autocmds.cleanup_all_timers()
     pcall(vim.api.nvim_del_augroup_by_name, 'CommentTranslateHover')
+    pcall(vim.api.nvim_del_augroup_by_name, 'CommentTranslateHoverFocus')
     commands.cleanup_buffer(bufnr)
     query_api.get = original_query_get
     vim.treesitter.get_string_parser = original_get_string_parser

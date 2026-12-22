@@ -108,7 +108,7 @@ local function begin_return(popup)
   if not popup or popup == closing or (departure and departure.popup == popup) then
     return
   end
-  local move = { popup = popup }
+  local move = { popup = popup, window = vim.api.nvim_get_current_win() }
   departure = move
   after_events(function()
     if departure == move then
@@ -120,7 +120,29 @@ local function begin_return(popup)
   end)
 end
 
+function M.on_enter(bufnr)
+  local move = departure
+  if not move then
+    return
+  end
+  move.window = vim.api.nvim_get_current_win()
+  move.destination = bufnr
+  local writes = move.writes
+  move.writes = nil
+  if writes then
+    for buf, refresh in pairs(writes) do
+      if buf ~= bufnr then
+        refresh()
+      end
+    end
+  end
+end
+
 function M.on_leave(bufnr)
+  -- Setting the buffer of a background window also triggers BufLeave.
+  if departure and departure.window ~= vim.api.nvim_get_current_win() then
+    return
+  end
   local result = result_for(bufnr)
   if result then
     begin_return(result)
@@ -131,7 +153,7 @@ function M.on_leave(bufnr)
   end
 end
 
-function M.defer_automatic(bufnr, start)
+function M.defer_automatic(bufnr, start, refresh)
   if
     opening
     or hover_buffers[bufnr]
@@ -153,7 +175,19 @@ function M.defer_automatic(bufnr, start)
     -- External closure can expose a different window. No automatic request
     -- (including a nested save) gets to choose or consume the return target.
     local closed = previous.winid and not vim.api.nvim_win_is_valid(previous.winid)
-    if not closed and not previous.sources[bufnr] then
+    local exposed = closed and (not move.destination or move.destination == bufnr)
+    -- An earlier WinEnter handler can save several buffers before we know
+    -- which one was exposed. Only refresh other, still unchanged documents.
+    if refresh and closed and not move.destination and not previous.sources[bufnr] then
+      local current = buffer_revision.capture(bufnr)
+      move.writes = move.writes or {}
+      move.writes[bufnr] = function()
+        if current() then
+          refresh(bufnr)
+        end
+      end
+    end
+    if not exposed and not previous.sources[bufnr] then
       return previous.winid == vim.api.nvim_get_current_win()
     end
   end
@@ -278,9 +312,9 @@ end
 
 function M.reset()
   manual_generation = manual_generation + 1
-  -- An earlier BufLeave handler can call setup() and replace our autocmds
-  -- before they see the departure, including in a retained split.
-  begin_return(result_for(vim.api.nvim_get_current_buf()))
+  if departure then
+    departure.writes = nil
+  end
   M.schedule_close()
 end
 

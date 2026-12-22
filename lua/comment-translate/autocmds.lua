@@ -63,18 +63,29 @@ function M.setup_hover(config, parser, translate, ui)
   M.cleanup_all_timers()
   local hover_group = vim.api.nvim_create_augroup('CommentTranslateHover', { clear = true })
 
+  -- Keep navigation listeners in place when an earlier handler calls setup()
+  -- during the same event. Replacing them would skip that event entirely.
+  if manual_hover_refs.ui ~= ui then
+    local focus_group = vim.api.nvim_create_augroup('CommentTranslateHoverFocus', { clear = true })
+    vim.api.nvim_create_autocmd({ 'WinLeave', 'BufLeave' }, {
+      group = focus_group,
+      callback = function(args)
+        ui.hover.on_leave(args.buf)
+        cleanup_timer(args.buf)
+      end,
+    })
+    vim.api.nvim_create_autocmd('WinEnter', {
+      group = focus_group,
+      callback = function(args)
+        ui.hover.on_enter(args.buf)
+      end,
+    })
+  end
+
   manual_hover_refs.config = config
   manual_hover_refs.parser = parser
   manual_hover_refs.translate = translate
   manual_hover_refs.ui = ui
-
-  vim.api.nvim_create_autocmd({ 'WinLeave', 'BufLeave' }, {
-    group = hover_group,
-    callback = function(args)
-      ui.hover.on_leave(args.buf)
-      cleanup_timer(args.buf)
-    end,
-  })
 
   vim.api.nvim_create_autocmd('WinClosed', {
     group = hover_group,
@@ -222,12 +233,13 @@ function M.setup_immersive(commands, ui)
 
   vim.api.nvim_create_autocmd('BufWritePost', {
     group = immersive_group,
-    callback = function()
+    callback = function(args)
+      -- On Nvim 0.10 a nested write event can target a non-current buffer.
       if
-        not ui.hover.defer_automatic(vim.api.nvim_get_current_buf())
-        and commands.is_immersive_enabled()
+        commands.is_immersive_enabled(args.buf)
+        and not ui.hover.defer_automatic(args.buf, nil, commands.update_immersive)
       then
-        commands.update_immersive()
+        commands.update_immersive(args.buf)
       end
     end,
   })

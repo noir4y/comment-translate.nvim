@@ -81,6 +81,7 @@ describe('translation work across setup', function()
   after_each(function()
     require('comment-translate.autocmds').cleanup_all_timers()
     vim.api.nvim_del_augroup_by_name('CommentTranslateHover')
+    vim.api.nvim_del_augroup_by_name('CommentTranslateHoverFocus')
     vim.api.nvim_del_augroup_by_name('CommentTranslateImmersive')
     hover.close()
     for _, buf in ipairs({ bufnr, other }) do
@@ -250,8 +251,7 @@ describe('translation work across setup', function()
     end)
   end
 
-  for _, immediate in ipairs({ false, true }) do
-    local timing = immediate and 'immediately' or 'after cleanup'
+  for _, timing in ipairs({ 'after cleanup', 'immediately', 'with a prior BufLeave setup' }) do
     it('translates a normal window and a subsequent return ' .. timing, function()
       plugin.setup(ollama(false))
       local target = vim.api.nvim_get_current_win()
@@ -261,18 +261,36 @@ describe('translation work across setup', function()
       vim.api.nvim_set_current_buf(bufnr)
       hover.show('popup')
       vim.api.nvim_set_current_win(hover.winid())
+      local same_window = timing == 'with a prior BufLeave setup'
+      if same_window then
+        vim.api.nvim_create_autocmd('BufLeave', {
+          buffer = other,
+          once = true,
+          callback = function()
+            plugin.setup(ollama(true))
+          end,
+        })
+      end
       plugin.setup({ immersive = { enabled = true } })
       vim.api.nvim_set_current_win(target)
-      if not immediate then
+      if timing == 'after cleanup' then
         flush()
       end
       assert.equals(1, #attempts)
       assert.equals(1, #jobs)
       assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == 'another')
+      if same_window then
+        vim.api.nvim_set_current_buf(bufnr)
+      end
       vim.api.nvim_win_close(target, false)
       flush()
-      assert.equals(2, #jobs)
-      assert.is_true(jobs[2].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+      assert.equals(same_window and 3 or 2, #jobs)
+      assert.is_true(attempts[#jobs] == '日本語')
+      if same_window then
+        assert.is_true(jobs[3].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
+      else
+        assert.is_true(jobs[2].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+      end
     end)
   end
 
@@ -658,6 +676,95 @@ describe('translation work across setup', function()
     end)
   end
 
+  it('keeps a return pending while WinEnter changes a different preview window', function()
+    plugin.setup(ollama(false))
+    local src = vim.api.nvim_get_current_win()
+    vim.cmd.vsplit()
+    local preview = vim.api.nvim_get_current_win()
+    other = buffer()
+    vim.api.nvim_set_current_win(src)
+    translated_code()
+    local third = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_create_autocmd('WinEnter', {
+      buffer = bufnr,
+      nested = true,
+      once = true,
+      callback = function()
+        vim.api.nvim_win_set_buf(preview, third)
+        plugin.setup({ immersive = { enabled = true } })
+      end,
+    })
+    vim.api.nvim_create_autocmd('BufEnter', {
+      buffer = bufnr,
+      once = true,
+      callback = function()
+        plugin.setup(ollama(true))
+      end,
+    })
+    vim.api.nvim_set_current_win(src)
+    flush()
+    assert.equals(third, vim.api.nvim_win_get_buf(preview))
+    vim.api.nvim_win_close(preview, false)
+    vim.api.nvim_buf_delete(third, {})
+    assert.equals(2, #attempts)
+    assert.equals(2, #jobs)
+    assert.is_true(attempts[2] == '日本語')
+    assert.is_true(jobs[2].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
+  end)
+
+  for _, order in ipairs({ 'plugin first', 'save first', 'edit after save', 'setup after save' }) do
+    it('refreshes a separate saved buffer during external closure (' .. order .. ')', function()
+      local src = vim.api.nvim_get_current_win()
+      vim.cmd.vsplit()
+      local target = vim.api.nvim_get_current_win()
+      other = buffer()
+      vim.api.nvim_set_current_win(src)
+      local third = vim.api.nvim_create_buf(false, true)
+      local ready = false
+      if order == 'plugin first' then
+        plugin.setup(ollama(false))
+      end
+      local id = vim.api.nvim_create_autocmd('WinEnter', {
+        buffer = other,
+        nested = true,
+        callback = function()
+          if ready then
+            vim.api.nvim_exec_autocmds('BufWritePost', { buffer = other })
+            vim.api.nvim_exec_autocmds('BufWritePost', { buffer = third })
+            if order == 'edit after save' then
+              vim.api.nvim_buf_set_lines(third, 0, -1, false, { '-- unsaved' })
+            elseif order == 'setup after save' then
+              plugin.setup({})
+            end
+          end
+        end,
+      })
+      plugin.setup(ollama(false))
+      local win = translated_code()
+      vim.api.nvim_set_current_win(target)
+      vim.api.nvim_set_current_win(win)
+      flush()
+      vim.bo[third].filetype = 'lua'
+      vim.bo[third].commentstring = '-- %s'
+      commands.enable_immersive(third)
+      vim.api.nvim_buf_set_lines(third, 0, -1, false, { '-- saved' })
+      ready = true
+      vim.api.nvim_win_close(win, false)
+      vim.api.nvim_del_autocmd(id)
+      flush()
+      assert.equals(target, vim.api.nvim_get_current_win())
+      vim.api.nvim_win_close(target, false)
+      vim.api.nvim_buf_delete(third, {})
+      local stale = order == 'edit after save' or order == 'setup after save'
+      assert.equals(stale and 1 or 2, #jobs)
+      assert.equals(#jobs, #attempts)
+      if not stale then
+        assert.is_true(attempts[2] == 'saved')
+        assert.is_true(jobs[2].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
+      end
+    end)
+  end
+
   it('guards shared results when an earlier BufLeave handler calls setup', function()
     plugin.setup(ollama(false))
     translated_code()
@@ -802,6 +909,10 @@ describe('translation work across setup', function()
       pattern = 'markdown',
       once = true,
       callback = function(args)
+        -- Nvim 0.10 can re-enter a once handler before it returns.
+        if first then
+          return
+        end
         first = args.buf
         plugin.setup({})
         hover.show('fresh')

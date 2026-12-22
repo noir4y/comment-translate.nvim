@@ -305,7 +305,9 @@ translation waits for all |WinEnter| and |BufEnter| handlers to finish.
 This includes automatic saves, a window exposed by closing a hover, and
 returning to the original source from a second hover. If those handlers
 call `setup()`, only the final configuration can start a batch there.
-Leaving a regular window starts a separate move.
+Leaving a regular window starts a separate move. Updating a preview in
+another window does not end the return. A save refreshes only the saved
+buffer if immersive translation is active there.
 
 Before closing the window, the plugin checks that it still displays the
 original, unedited hover buffer. Otherwise, it leaves the window open.
