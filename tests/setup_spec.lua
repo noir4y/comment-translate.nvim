@@ -766,6 +766,9 @@ describe('translation work across setup', function()
         once = true,
         callback = function()
           vim.bo[buf].buftype = ''
+          if mode == 'wipe' then
+            vim.bo[buf].bufhidden = 'hide'
+          end
           vim.bo[buf].swapfile = false
           vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '未保存' })
           modified = vim.bo[buf].modified
@@ -777,7 +780,11 @@ describe('translation work across setup', function()
       assert.is_true(modified)
       assert.is_false(vim.api.nvim_win_is_valid(win))
       assert.is_true(vim.api.nvim_buf_is_loaded(buf))
-      assert.equals(mode, vim.bo[buf].bufhidden)
+      vim.cmd.vsplit()
+      vim.api.nvim_set_current_buf(buf)
+      vim.cmd.hide()
+      assert.is_true(vim.api.nvim_buf_is_loaded(buf))
+      assert.equals('hide', vim.bo[buf].bufhidden)
       assert.is_true(vim.bo[buf].modified)
       assert.equals(tick, vim.api.nvim_buf_get_changedtick(buf))
       assert.is_true(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1] == '未保存')

@@ -184,7 +184,8 @@ local function hide_window(popup)
       vim.api.nvim_win_close(popup.winid, false)
     end
   end)
-  if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].bufhidden == 'hide' then
+  -- An edited document must also survive its next :hide.
+  if vim.api.nvim_buf_is_valid(buf) and not edited(popup) and vim.bo[buf].bufhidden == 'hide' then
     vim.bo[buf].bufhidden = policy
   end
   if not ok then
