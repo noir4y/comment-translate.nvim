@@ -45,7 +45,7 @@ local function is_hover_context(ui)
 end
 
 local function skip_auto_hover(ui)
-  return is_hover_context(ui) or ui.hover.is_shared_result(vim.api.nvim_get_current_buf())
+  return is_hover_context(ui) or ui.hover.defer_automatic(vim.api.nvim_get_current_buf())
 end
 
 local function close_stale_hover(ui)
@@ -68,10 +68,10 @@ function M.setup_hover(config, parser, translate, ui)
   manual_hover_refs.translate = translate
   manual_hover_refs.ui = ui
 
-  vim.api.nvim_create_autocmd('WinLeave', {
+  vim.api.nvim_create_autocmd({ 'WinLeave', 'BufLeave' }, {
     group = hover_group,
     callback = function(args)
-      ui.hover.on_win_leave(args.buf)
+      ui.hover.on_leave(args.buf)
       cleanup_timer(args.buf)
     end,
   })
@@ -164,13 +164,6 @@ function M.setup_hover(config, parser, translate, ui)
     end,
   })
 
-  vim.api.nvim_create_autocmd('BufLeave', {
-    group = hover_group,
-    callback = function(args)
-      cleanup_timer(args.buf)
-    end,
-  })
-
   vim.api.nvim_create_autocmd({ 'BufEnter', 'WinEnter' }, {
     group = hover_group,
     callback = function()
@@ -215,7 +208,7 @@ function M.setup_immersive(commands, ui)
     group = immersive_group,
     callback = function()
       local bufnr = vim.api.nvim_get_current_buf()
-      if ui.hover.defer_immersive(bufnr) then
+      if ui.hover.defer_automatic(bufnr) then
         return
       end
 
@@ -231,7 +224,7 @@ function M.setup_immersive(commands, ui)
     group = immersive_group,
     callback = function()
       if
-        not ui.hover.is_shared_result(vim.api.nvim_get_current_buf())
+        not ui.hover.defer_automatic(vim.api.nvim_get_current_buf())
         and commands.is_immersive_enabled()
       then
         commands.update_immersive()

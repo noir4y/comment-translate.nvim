@@ -60,7 +60,7 @@ function M.init_immersive_globally(defer_current)
       M.enable_immersive(bufnr)
     end
   end
-  if not ui.hover.defer_immersive(bufnr, start) then
+  if not ui.hover.defer_automatic(bufnr, start) then
     start()
   end
 end

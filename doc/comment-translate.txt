@@ -300,9 +300,10 @@ buffers. HTTP requests already sent can finish. The plugin ignores their
 results and keeps previously cached translations.
 
 The plugin closes the hover after the current event. When you return from
-a manual or automatic hover to its source, translation waits for all
-|WinEnter| and |BufEnter| handlers to finish. If those handlers call
-`setup()`, only the final configuration can start a batch in that buffer.
+a hover or a split showing its result to the source buffer, automatic
+translation waits for all |WinEnter| and |BufEnter| handlers to finish.
+This also applies to automatic saves during the return. If those handlers
+call `setup()`, only the final configuration can start a batch there.
 
 Before closing the window, the plugin checks that it still displays the
 original, unedited hover buffer. Otherwise, it leaves the window open.

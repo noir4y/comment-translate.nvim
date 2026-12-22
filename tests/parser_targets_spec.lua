@@ -144,8 +144,8 @@ describe('parser target request boundary', function()
     ui = {
       hover = {
         close = function() end,
-        on_win_leave = function() end,
-        is_shared_result = function()
+        on_leave = function() end,
+        defer_automatic = function()
           return false
         end,
         show = function() end,

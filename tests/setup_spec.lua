@@ -440,16 +440,32 @@ describe('translation work across setup', function()
     return win
   end
 
-  for _, path in ipairs({ 'manual', 'replacement', 'same buffer' }) do
-    it('waits for the last setup on return from a ' .. path .. ' hover', function()
+  for _, path in ipairs({
+    'manual',
+    'replacement',
+    'same buffer',
+    'split',
+    'retained split',
+    'same window',
+    'auto save',
+    'auto hover',
+  }) do
+    it('waits for the last setup when returning from a hover (' .. path .. ')', function()
       local source = vim.api.nvim_get_current_win()
       if path == 'same buffer' then
         vim.cmd.vsplit()
       end
-      local initial = ollama(path == 'manual')
-      initial.hover.enabled = path ~= 'manual'
+      local manual = path == 'manual' or path == 'same window'
+      local initial = ollama(manual)
+      initial.hover.enabled = not manual
+      if path == 'auto save' or path == 'auto hover' then
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'local a = 1' })
+        initial.translate_service = 'google'
+        initial.immersive.enabled = true
+        initial.hover = { enabled = true, auto = true, delay = 1 }
+      end
       plugin.setup(initial)
-      local split, shared
+      local split, shared, pending
       if path == 'same buffer' then
         hover.show('popup')
         split, shared = vim.api.nvim_get_current_win(), hover.bufnr()
@@ -464,6 +480,24 @@ describe('translation work across setup', function()
         vim.api.nvim_set_current_win(hover.winid())
         vim.api.nvim_del_autocmd(id)
         assert.equals(0, enters)
+      elseif path == 'auto save' or path == 'auto hover' then
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { '-- 日本語' })
+        vim.api.nvim_win_set_cursor(0, { 1, 3 })
+        hover.show('popup')
+        pending = hover.bufnr()
+        vim.api.nvim_set_current_win(hover.winid())
+        vim.api.nvim_create_autocmd('WinEnter', {
+          buffer = bufnr,
+          once = true,
+          nested = true,
+          callback = function()
+            local event = path == 'auto save' and 'BufWritePost' or 'CursorHold'
+            vim.api.nvim_exec_autocmds(event, { buffer = bufnr })
+            vim.wait(40, function()
+              return #jobs > 0
+            end)
+          end,
+        })
       else
         local first = translated_code()
         if path == 'replacement' then
@@ -471,6 +505,13 @@ describe('translation work across setup', function()
           assert.is_false(vim.api.nvim_win_is_valid(first))
           assert.equals(second, hover.winid())
           assert.is_true(attempts[2] == 'nested')
+        elseif path == 'split' or path == 'retained split' then
+          vim.cmd.vsplit()
+          split, shared = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+          if path == 'retained split' then
+            plugin.setup(ollama(false))
+          end
+          flush()
         end
       end
       local before = #jobs
@@ -483,17 +524,30 @@ describe('translation work across setup', function()
           end,
         })
       end
-      configure(path == 'manual' and 'BufEnter' or 'WinEnter', {
-        immersive = { enabled = true },
-        cache = { enabled = false },
-      })
+      if path ~= 'auto save' and path ~= 'auto hover' then
+        configure(manual and 'BufEnter' or 'WinEnter', {
+          immersive = { enabled = true },
+          cache = { enabled = false },
+        })
+      end
       configure('BufEnter', ollama(true))
-      vim.api.nvim_set_current_win(source)
+      if path == 'same window' then
+        vim.api.nvim_set_current_buf(bufnr)
+      else
+        vim.api.nvim_set_current_win(source)
+      end
       flush()
-      if split then
+      if pending then
+        assert.is_true(vim.wait(1000, function()
+          return not vim.api.nvim_buf_is_valid(pending) and commands.is_immersive_enabled(bufnr)
+        end))
+      elseif split then
         assert.equals(shared, vim.api.nvim_win_get_buf(split))
         vim.api.nvim_win_close(split, false)
         vim.api.nvim_buf_delete(shared, {})
+      elseif path == 'same window' then
+        assert.equals(bufnr, vim.api.nvim_get_current_buf())
+        vim.api.nvim_win_close(0, false)
       end
       assert.equals(before + 1, #attempts)
       assert.equals(#attempts, #jobs)

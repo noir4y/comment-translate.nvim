@@ -104,9 +104,11 @@ local function after_events(callback)
   vim.schedule(finish)
 end
 
-function M.on_win_leave(bufnr)
-  local popup = hover_buffers[bufnr]
-  if not popup or popup == closing or popup.winid ~= vim.api.nvim_get_current_win() then
+-- A return can start in any window showing the result, even after the
+-- floating window is gone. Its lifetime is the event sequence, not the popup.
+function M.on_leave(bufnr)
+  local popup = hover_buffers[bufnr] or shared_results[bufnr]
+  if not popup or popup == closing or (departure and departure.popup == popup) then
     return
   end
   local move = { popup = popup }
@@ -114,11 +116,14 @@ function M.on_win_leave(bufnr)
   after_events(function()
     if departure == move then
       departure = nil
+      if move.on_return then
+        move.on_return()
+      end
     end
   end)
 end
 
-function M.defer_immersive(bufnr, start)
+function M.defer_automatic(bufnr, start)
   if
     opening
     or hover_buffers[bufnr]
@@ -131,26 +136,27 @@ function M.defer_immersive(bufnr, start)
     return true
   end
 
-  local previous = closing or (departure and departure.popup)
-  if not previous then
+  local move = closing or departure
+  if not move then
     return false
   end
-  if previous.winid == vim.api.nvim_get_current_win() then
-    return true
-  end
   if not closing then
-    if not departure.destination then
-      departure.destination = vim.api.nvim_win_is_valid(previous.winid) and previous.source_bufnr
-        or bufnr
+    local previous = move.popup
+    if not move.destination then
+      local closed = previous.winid and not vim.api.nvim_win_is_valid(previous.winid)
+      move.destination = closed and bufnr or previous.source_bufnr
     end
-    if bufnr ~= departure.destination then
+    if bufnr ~= move.destination then
+      if previous.winid == vim.api.nvim_get_current_win() then
+        return true
+      end
       departure = nil
       return false
     end
   end
   -- WinEnter and BufEnter can both configure the destination before focus settles.
   if start then
-    previous.on_return = start
+    move.on_return = start
   end
   return true
 end
@@ -229,9 +235,6 @@ local function dispose(popup)
   closing = popup
   local ok, err = pcall(close_resources, popup)
   closing = previous
-  if departure and departure.popup == popup then
-    departure = nil
-  end
   hover_buffers[popup.bufnr] = nil
   if not ok then
     error(err)
@@ -252,7 +255,7 @@ end
 
 local function schedule_dispose(popup)
   if focused(popup) then
-    departure = { popup = popup }
+    M.on_leave(popup.bufnr)
   end
   after_events(function()
     dispose(popup)
