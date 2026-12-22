@@ -138,6 +138,18 @@ buffer text stays the same. Editing alone does not start new requests. Already
 displayed inline translations remain until refreshed or immersive mode is
 disabled.
 
+### Reconfiguring translation
+
+Calling `setup()` again cancels pending automatic and manual hovers, immersive
+batches, and selection replacements. It closes the hover popup and clears inline
+translations in all buffers. HTTP requests already sent can finish. The plugin
+ignores their results and keeps previously cached translations.
+
+Each call starts with the defaults. Omitting `translate_service` selects Google.
+If both `immersive.enabled` and `targets.comment` are true, the plugin can send
+comments in the current buffer to the new service immediately. Other buffers
+refresh when you enter them. `:CommentTranslateSetup` calls `setup({})`.
+
 ### Translation Targets and Parsing
 
 Hover detection uses `targets.comment` and `targets.string`. Immersive mode

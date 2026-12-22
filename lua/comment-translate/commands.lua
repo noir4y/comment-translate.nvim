@@ -188,8 +188,12 @@ function M.replace_selection()
   end
 
   local changedtick = vim.b[bufnr].changedtick
+  local settings = config.config
 
   translate.translate(text, nil, nil, function(result)
+    if settings ~= config.config then
+      return
+    end
     if not result then
       vim.notify('Translation failed', vim.log.levels.ERROR)
       return
@@ -220,8 +224,8 @@ function M.replace_selection()
   end)
 end
 
----@private
-local function disable_all_buffers()
+function M.disable_immersive_globally()
+  immersive_global_enabled = false
   ui.virtual_text.clear_all()
 
   for _, state in pairs(immersive_state) do
@@ -234,16 +238,12 @@ function M.toggle_immersive(bufnr)
   bufnr = normalize_bufnr(bufnr)
   local state = get_state(bufnr)
 
-  local new_enabled = not state.enabled
-  immersive_global_enabled = new_enabled
-
-  if new_enabled then
-    state.enabled = true
-    bump_token(state)
-    M.update_immersive(bufnr)
+  if not state.enabled then
+    immersive_global_enabled = true
+    M.enable_immersive(bufnr)
     vim.notify('Immersive translation enabled (globally)', vim.log.levels.INFO)
   else
-    disable_all_buffers()
+    M.disable_immersive_globally()
     vim.notify('Immersive translation disabled (globally)', vim.log.levels.INFO)
   end
 end

@@ -56,6 +56,7 @@ local function close_stale_hover(ui)
 end
 
 function M.setup_hover(config, parser, translate, ui)
+  M.cleanup_all_timers()
   local hover_group = vim.api.nvim_create_augroup('CommentTranslateHover', { clear = true })
 
   manual_hover_refs.config = config
@@ -63,7 +64,8 @@ function M.setup_hover(config, parser, translate, ui)
   manual_hover_refs.translate = translate
   manual_hover_refs.ui = ui
 
-  if not config.config.hover.enabled then
+  local settings = config.config
+  if not settings.hover.enabled then
     return
   end
 
@@ -130,7 +132,7 @@ function M.setup_hover(config, parser, translate, ui)
       cleanup_timer(bufnr)
 
       vim.defer_fn(function()
-        if is_hover_context(ui) then
+        if settings ~= config.config or is_hover_context(ui) then
           return
         end
         local text, _ = parser.get_text_at_cursor()

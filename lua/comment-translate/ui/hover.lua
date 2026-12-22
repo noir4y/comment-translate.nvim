@@ -42,6 +42,11 @@ function M.is_hover_buffer(bufnr)
   return hover_bufnr ~= nil and bufnr == hover_bufnr and vim.api.nvim_buf_is_valid(hover_bufnr)
 end
 
+function M.reset()
+  manual_generation = manual_generation + 1
+  M.close()
+end
+
 function M.close()
   local winid = hover_winid
   local bufnr = hover_bufnr

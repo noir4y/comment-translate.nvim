@@ -39,9 +39,11 @@ function M.setup(user_config)
   end
 
   config.setup(user_config)
+  commands.disable_immersive_globally()
   commands.setup()
 
   autocmds.setup_hover(config, parser, translate, ui)
+  ui.hover.reset()
   autocmds.setup_immersive(commands, ui)
 
   if config.config.immersive.enabled then
