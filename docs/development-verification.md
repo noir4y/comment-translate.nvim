@@ -52,6 +52,10 @@ or classify the same literal text as a comment.
 | --- | --- |
 | An implicit close cannot establish the end of a PHP-generated tag. A closing token must occupy one uninterrupted HTML region. | `parser_php_boundaries_spec.lua` checks lost ancestors, unrelated closes and gaps at both edges and inside end tags in native and separate injections. |
 | Preserve verified neighbors around uncertain tags. | `parser_php_boundaries_spec.lua` checks earlier comments and `parser_template_requests_spec.lua` checks following text after simple matched elements. |
+| An executable attribute must use its full injection tree. | `parser_php_attributes_spec.lua` pairs overlapping JavaScript injections with real comments, character references and ordinary operators. |
+| A recovered HTML node cannot end a script or style body. | `parser_php_html_spec.lua` checks false end tags, detached nodes and a real following comment. |
+| An early exit can skip closing markup. | `parser_php_paths_spec.lua` checks loop and switch exits, nested levels and reachable neighbors. |
+| Cursor movement must not reparse every unchanged path or reuse a past translation decision. | `parser_php_reuse_spec.lua` checks repeated lookups, changes to queries, edits and target settings. `autocmds_spec.lua` covers stale movement callbacks. |
 
 These specs use `tests/request_matrix.lua`
 to exercise the real entry points with a fake `plenary.job`. The helper checks
@@ -67,6 +71,9 @@ make test-real-parsers FILE=tests/parser_requests_spec.lua
 make test-real-parsers FILE=tests/parser_template_requests_spec.lua
 make test-real-parsers FILE=tests/parser_php_paths_spec.lua
 make test-real-parsers FILE=tests/parser_php_html_spec.lua
+make test-real-parsers FILE=tests/parser_php_boundaries_spec.lua
+make test-real-parsers FILE=tests/parser_php_attributes_spec.lua
+make test-real-parsers FILE=tests/parser_php_reuse_spec.lua
 make test-real-parsers FILE=tests/parser_targets_spec.lua
 make test-real-parsers FILE=tests/parser_spec.lua
 make test-real-parsers

@@ -31,14 +31,34 @@ end
 -- The PHP grammar can place text directly beside a branch body, or inside
 -- it. Split at the next branch label, regardless of the text's immediate parent.
 local function collect(root, target, ranges)
-  local index, boundaries = 1, {}
-  local function visit(node, sequence)
+  local index, boundaries, scopes, jumps = 1, {}, {}, 0
+  local function collect_jump(node, sequence, optional)
+    local destinations = {}
+    local implicit_level = node:named_child_count() == 0
+    for i = #scopes, 1, -1 do
+      local scope = scopes[i]
+      table.insert(destinations, scope.exits)
+      if node:type() == 'continue_statement' and scope.loop and index > scope.start then
+        scope.repeated_prefix = true
+      end
+      if implicit_level then
+        break
+      end
+    end
+    table.insert(sequence, { jump = destinations, optional = optional })
+    jumps = jumps + 1
+  end
+
+  local function visit(node, sequence, opaque)
     local range = ranges[index]
-    if not range then
+    if not range and #scopes == 0 then
       return
     end
     local kind = node:type()
     if kind == 'text' then
+      if opaque then
+        return
+      end
       local row, col = node:start()
       local er, ec = node:end_()
       while range and before(range[1], range[2], er, ec) do
@@ -46,7 +66,7 @@ local function collect(root, target, ranges)
           return
         end
         table.insert(sequence, range)
-        sequence.target = sequence.target or node == target
+        sequence.target = sequence.target or (node == target and range)
         index = index + 1
         range = ranges[index]
       end
@@ -54,19 +74,33 @@ local function collect(root, target, ranges)
     end
 
     local switch = kind == 'switch_block'
-    local start = index
+    local start, first_jump = index, jumps
     local choice, arm
     if switch or kind == 'if_statement' or loops[kind] then
-      choice = { switch = switch, skip = kind ~= 'do_statement' }
+      choice = { switch = switch, loop = loops[kind], skip = kind ~= 'do_statement' }
+      if switch or choice.loop then
+        choice.start, choice.exits = start, {}
+        table.insert(scopes, choice)
+      end
       if not switch then
         arm = {}
         table.insert(choice, arm)
       end
     elseif not sequences[kind] and not alternatives[kind] then
-      if not inert[kind] then
+      if inert[kind] then
+        return
+      end
+      if not opaque then
         table.insert(boundaries, { node:range() })
       end
-      return
+      if kind == 'break_statement' or kind == 'continue_statement' then
+        collect_jump(node, sequence, opaque)
+        return
+      end
+      if #scopes == 0 or node:named_child_count() == 0 then
+        return
+      end
+      opaque = true
     end
     for child in node:iter_children() do
       local label = child:type()
@@ -78,18 +112,24 @@ local function collect(root, target, ranges)
         end
       end
       if child:named() then
-        visit(child, arm or sequence)
+        visit(child, arm or sequence, opaque)
       end
     end
-    if choice and start ~= index then
+    if choice and choice.exits then
+      table.remove(scopes)
+    end
+    if choice and (start ~= index or jumps ~= first_jump) then
       for i, branch in ipairs(choice) do
         if branch.target then
           choice.target = i
-          sequence.target = true
+          sequence.target = branch.target
         end
       end
-      if loops[kind] then
-        table.insert(boundaries, { node:range() })
+      if choice.loop and start ~= index then
+        local loop = { node:range() }
+        table.insert(boundaries, loop)
+        boundaries.loops = boundaries.loops or {}
+        table.insert(boundaries.loops, loop)
       end
       table.insert(sequence, choice)
     end
@@ -101,62 +141,75 @@ local function collect(root, target, ranges)
   end
 end
 
-local function combine(prefixes, suffixes)
-  if #prefixes * #suffixes > max_paths then
-    return
-  end
-  local paths = {}
-  for _, prefix in ipairs(prefixes) do
-    for _, suffix in ipairs(suffixes) do
-      local path = vim.list_extend({}, prefix)
-      table.insert(paths, vim.list_extend(path, suffix))
+local function append(paths, incoming)
+  for _, path in ipairs(incoming) do
+    local seen = false
+    for _, other in ipairs(paths) do
+      if #path == #other and vim.deep_equal(path, other) then
+        seen = true
+        break
+      end
+    end
+    if not seen then
+      if #paths == max_paths then
+        return false
+      end
+      table.insert(paths, vim.list_extend({}, path))
     end
   end
-  return paths
+  return true
 end
 
-local function expand(sequence)
-  local paths = { {} }
+local function expand(sequence, paths, in_target_loop)
   for _, item in ipairs(sequence) do
-    if item.switch == nil then
+    if #paths == 0 then
+      break
+    end
+    if item.jump then
+      for _, destination in ipairs(item.jump) do
+        if not append(destination, paths) then
+          return
+        end
+      end
+      if not item.optional then
+        return {}
+      end
+    elseif item.switch == nil then
       for _, path in ipairs(paths) do
         table.insert(path, item)
       end
     else
-      local options, skip = {}, item.skip
+      if item.target and item.repeated_prefix then
+        return
+      end
+      local target_arm = not in_target_loop and item.target
+      local options, skip = item.exits or {}, item.skip
       local falling = {}
       for i, arm in ipairs(item) do
         if #arm == 0 then
           skip = true
-        elseif item.switch or not item.target or i == item.target then
+        elseif item.switch or not target_arm or i == target_arm then
           -- A switch can enter here or fall through from any earlier arm.
           -- Once we reach the target arm, later entries cannot include it.
-          if not item.target or i <= item.target then
-            table.insert(falling, {})
+          if (not target_arm or i <= target_arm) and not append(falling, paths) then
+            return
           end
-          local branch = expand(arm)
-          falling = branch and combine(falling, branch)
+          falling = expand(arm, falling, in_target_loop or (item.loop and item.target))
           if not falling then
             return
           end
-          if not item.target or i >= item.target then
-            vim.list_extend(options, falling)
-            if #options > max_paths then
-              return
-            end
+          if (not target_arm or i >= target_arm) and not append(options, falling) then
+            return
           end
           if not item.switch then
             falling = {}
           end
         end
       end
-      if skip and not item.target then
-        table.insert(options, {})
-      end
-      paths = combine(paths, options)
-      if not paths or #paths == 0 then
+      if skip and not target_arm and not append(options, paths) then
         return
       end
+      paths = options
     end
   end
   return paths
@@ -175,9 +228,24 @@ return function(target, ranges)
   if not sequence then
     return
   end
-  local paths = expand(sequence)
-  if paths and #paths == 1 and #paths[1] == #ranges then
-    return {}, boundaries
+  local paths = expand(sequence, { {} })
+  if not paths then
+    return
   end
-  return paths, boundaries
+  local prior = {}
+  for i = #paths, 1, -1 do
+    if not vim.tbl_contains(paths[i], sequence.target) then
+      local path = table.remove(paths, i)
+      if #path > 0 and boundaries.loops then
+        table.insert(prior, path)
+      end
+    end
+  end
+  if #paths == 0 then
+    return
+  end
+  if #paths == 1 and #paths[1] == #ranges then
+    paths = {}
+  end
+  return paths, boundaries, prior
 end

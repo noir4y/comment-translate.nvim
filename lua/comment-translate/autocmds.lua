@@ -120,6 +120,7 @@ function M.setup_hover(config, parser, translate, ui)
     end,
   })
 
+  local movement = 0
   vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, {
     group = hover_group,
     callback = function()
@@ -128,9 +129,20 @@ function M.setup_hover(config, parser, translate, ui)
       end
       local bufnr = vim.api.nvim_get_current_buf()
       cleanup_timer(bufnr)
+      movement = movement + 1
+      local current = movement
+      local hover = ui.hover.bufnr()
+      if not hover then
+        return
+      end
 
       vim.defer_fn(function()
-        if is_hover_context(ui) then
+        if
+          movement ~= current
+          or vim.api.nvim_get_current_buf() ~= bufnr
+          or ui.hover.bufnr() ~= hover
+          or is_hover_context(ui)
+        then
           return
         end
         local text, _ = parser.get_text_at_cursor()

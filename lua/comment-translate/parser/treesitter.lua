@@ -582,6 +582,10 @@ local function find_target(node, row, col, bufnr, candidate, php_html)
     if value then
       return value, 'string'
     end
+    if node and node:type() == 'attribute_value' then
+      -- The interpolation query can inject only the middle of an unquoted value.
+      return nil, nil, nil, true
+    end
   end
   if candidate then
     for _, range in ipairs(candidate.quotes) do
@@ -1021,15 +1025,36 @@ end
 -- Never extract from this combined tree or replace the buffer's parser.
 local html_context_cache = setmetatable({}, { __mode = 'k' })
 
-local function parse_regions(bufnr, lang, ranges)
+local function current_injections(queries)
+  for lang, previous in pairs(queries) do
+    local ok, current = pcall(vim.treesitter.query.get, lang, 'injections')
+    if not ok or previous ~= (current or false) then
+      return false
+    end
+  end
+  return true
+end
+
+local function parse_regions(bufnr, lang, ranges, projections, slot)
   local ok, root, language_tree = pcall(function()
+    local cached = projections and projections[slot]
+    if cached and vim.deep_equal(cached.ranges, ranges) then
+      return cached.root, cached.parser
+    end
     local region = vim.deepcopy(ranges)
     table.sort(region, function(a, b)
       return before(a[1], a[2], b[1], b[2])
     end)
     local parser = require('vim.treesitter.languagetree').new(bufnr, lang, {})
     parser:set_included_regions({ region })
-    return parser:parse(true)[1]:root(), parser
+    local parsed = parser:parse(true)[1]:root()
+    if projections then
+      parser:for_each_tree(function(_, owner)
+        projections.queries[owner:lang()] = true
+      end)
+      projections[slot] = { ranges = vim.deepcopy(ranges), root = parsed, parser = parser }
+    end
+    return parsed, parser
   end)
   if ok then
     return root, language_tree
@@ -1037,26 +1062,23 @@ local function parse_regions(bufnr, lang, ranges)
 end
 
 local function php_html_context(bufnr, child, tree, parent_ranges, cache)
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local projections = html_context_cache[child]
+  if not projections or projections.tick ~= tick or not current_injections(projections.queries) then
+    projections = { tick = tick, queries = {} }
+    html_context_cache[child] = projections
+  end
   local trees = child:trees()
   local first = next(trees)
   if not next(trees, first) then
-    return tree:root(), effective_ranges(cache, child, tree, parent_ranges)
+    return tree:root(), effective_ranges(cache, child, tree, parent_ranges), nil, projections
   end
   local ranges = {}
   for _, candidate in pairs(trees) do
     vim.list_extend(ranges, effective_ranges(cache, child, candidate, parent_ranges))
   end
-  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
-  local cached = html_context_cache[child]
-  if cached and cached.tick == tick and vim.deep_equal(cached.ranges, ranges) then
-    return cached.root, ranges, cached.parser
-  end
-
-  local root, parser = parse_regions(bufnr, 'html', ranges)
-  if root then
-    html_context_cache[child] = { tick = tick, ranges = ranges, root = root, parser = parser }
-    return root, ranges, parser
-  end
+  local root, parser = parse_regions(bufnr, 'html', ranges, projections, 'combined')
+  return root, ranges, parser, projections
 end
 
 -- In PHP templates these HTML nodes contain code even if no nested
@@ -1107,6 +1129,8 @@ end
 
 -- HTML text modes can outlive the element node during Tree-sitter error recovery.
 local text_elements = {
+  script = 'code',
+  style = 'code',
   title = 'rcdata',
   textarea = 'rcdata',
   iframe = 'raw',
@@ -1136,17 +1160,59 @@ local function in_html_namespace(tag, bufnr)
   return true
 end
 
-local function html_text_mode(root, bufnr, row, col)
+local text_mode_cache = setmetatable({}, { __mode = 'k' })
+
+-- In double-escaped script data, </script> changes escape state without
+-- closing the element. A recovered HTML tree cannot prove where it ends.
+local function ambiguous_script_end(span, closing, regions, bufnr)
+  local start = span.escaped or span.start
+  local content = { start[1], start[2], closing:start() }
+  local included, parts = {}, {}
+  for _, entry in ipairs(regions:query(content)) do
+    table.insert(included, entry.range)
+  end
+  for _, range in ipairs(intersect(content, included)) do
+    local lines = vim.api.nvim_buf_get_text(bufnr, range[1], range[2], range[3], range[4], {})
+    table.insert(parts, table.concat(lines, '\n'))
+  end
+  local text = table.concat(parts)
+  local reset
+  for after in text:gmatch('%-%->()') do
+    reset = after
+  end
+  local escaped = not reset and span.escaped and 1 or text:find('<!--', reset or 1, true)
+  return escaped and text:lower():find('<script[ \t\r\n\f/>]', escaped)
+end
+
+local function closing_position(name, tag, capture, bufnr)
+  local pattern = '^</' .. name .. '[ \t\r\n\f]*>'
+  if capture == 'close' then
+    if vim.treesitter.get_node_text(tag, bufnr):lower():match(pattern .. '$') then
+      return { tag:end_() }
+    end
+  elseif capture == 'orphan' and text_elements[name] == 'code' then
+    local row, col = tag:start()
+    local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1]
+    local token = line:sub(col + 1):lower():match(pattern)
+    if token then
+      return { row, col + #token }
+    end
+  end
+end
+
+local function html_text_modes(tree, bufnr, included)
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local modes = text_mode_cache[tree]
+  if modes and modes.tick == tick and vim.deep_equal(modes.ranges, included) then
+    return modes
+  end
+  modes = { tick = tick, ranges = included }
   local tags = vim.treesitter.query.parse(
     'html',
-    '[(start_tag) @open (self_closing_tag) @open (end_tag) @close]'
+    '[(start_tag) @open (self_closing_tag) @open (end_tag) @close (ERROR "</" @orphan)]'
   )
-  local active
-  for id, tag in tags:iter_captures(root, bufnr, 0, row + 1) do
-    local er, ec = tag:end_()
-    if before(row, col, er, ec) then
-      break
-    end
+  local active, regions
+  for id, tag in tags:iter_captures(tree:root(), bufnr) do
     local name_node = child_of_type(tag, 'tag_name')
     local name = name_node and vim.treesitter.get_node_text(name_node, bufnr):lower()
     if
@@ -1155,12 +1221,47 @@ local function html_text_mode(root, bufnr, row, col)
       and text_elements[name]
       and in_html_namespace(tag, bufnr)
     then
-      active = name
-    elseif active and active ~= 'plaintext' and tags.captures[id] == 'close' and name == active then
-      active = nil
+      active = { name = name, start = { tag:end_() } }
+      if text_elements[name] == 'code' then
+        -- HTML recovery can detach nodes after a false end tag such as </script-item>.
+        local body = tag:next_named_sibling()
+        if body and body:type() == 'raw_text' then
+          active.body = { body:range() }
+        end
+      end
+      table.insert(modes, active)
+    elseif active and active.name ~= 'plaintext' then
+      local finish = closing_position(active.name, tag, tags.captures[id], bufnr)
+      if finish then
+        if active.name == 'script' then
+          regions = regions or region_index({ included })
+        end
+        if active.name == 'script' and ambiguous_script_end(active, tag, regions, bufnr) then
+          active.escaped = finish
+        else
+          active.finish = finish
+          active = nil
+        end
+      end
     end
   end
-  return text_elements[active]
+  text_mode_cache[tree] = modes
+  return modes
+end
+
+local function html_text_mode(tree, bufnr, row, col, included)
+  for _, span in ipairs(html_text_modes(tree, bufnr, included)) do
+    if before(row, col, unpack(span.start)) then
+      break
+    end
+    if not span.finish or before(row, col, unpack(span.finish)) then
+      if span.body and contains(span.body, { row, col, row, col }) then
+        return nil
+      end
+      local mode = text_elements[span.name]
+      return mode == 'code' and 'unknown' or mode
+    end
+  end
 end
 
 -- Recovery can drop an opener (implicit close) or manufacture a closer by
@@ -1217,9 +1318,41 @@ local function uncertain_tag(ranges, bufnr, row, col)
   return pending ~= nil
 end
 
+-- A later iteration can read an apparent HTML comment as raw text and
+-- expose a different opener inside it. Check the source across all arms.
+local function changes_loop_mode(loop, modes, bufnr, row, col)
+  for _, span in ipairs(modes) do
+    if
+      contains(loop, { span.start[1], span.start[2], unpack(span.start) })
+      and (not span.finish or before(loop[3], loop[4], unpack(span.finish)))
+    then
+      if before(row, col, loop[3], loop[4]) then
+        return true
+      end
+      local lines = vim.api.nvim_buf_get_text(bufnr, loop[1], loop[2], loop[3], loop[4], {})
+      for name in table.concat(lines, '\n'):lower():gmatch('<([a-z][^%s/>]*)') do
+        if name ~= span.name then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
 local function ambiguous_php_markup(target, html, context, ranges, boundaries, row, col, bufnr)
   if not context or uncertain_tag(ranges, bufnr, row, col) then
     return true
+  end
+  if boundaries.loops then
+    for _, loop in ipairs(boundaries.loops) do
+      if
+        before(loop[1], loop[2], row, col)
+        and changes_loop_mode(loop, html_text_modes(context:tree(), bufnr, ranges), bufnr, row, col)
+      then
+        return true
+      end
+    end
   end
   -- A PHP gap in the attribute name can disguise an event handler or style.
   local node = context:named_descendant_for_range(row, col, row, col)
@@ -1296,6 +1429,22 @@ local function ambiguous_php_markup(target, html, context, ranges, boundaries, r
   return false
 end
 
+-- HTML names that allow an omitted semicolon (the keys without ";" in
+-- Python's html.entities.html5).
+local legacy_names = [[
+AElig AMP Aacute Acirc Agrave Aring Atilde Auml COPY Ccedil ETH Eacute Ecirc Egrave Euml GT
+Iacute Icirc Igrave Iuml LT Ntilde Oacute Ocirc Ograve Oslash Otilde Ouml QUOT REG THORN Uacute
+Ucirc Ugrave Uuml Yacute aacute acirc acute aelig agrave amp aring atilde auml brvbar ccedil
+cedil cent copy curren deg divide eacute ecirc egrave eth euml frac12 frac14 frac34 gt iacute
+icirc iexcl igrave iquest iuml laquo lt macr micro middot nbsp not ntilde oacute ocirc ograve
+ordf ordm oslash otilde ouml para plusmn pound quot raquo reg sect shy sup1 sup2 sup3 szlig
+thorn times uacute ucirc ugrave uml uuml yacute yen yuml
+]]
+local legacy_references = {}
+for name in legacy_names:gmatch('%w+') do
+  legacy_references[name] = true
+end
+
 -- The embedded parser sees raw source. HTML may decode a reference into
 -- syntax, and a PHP gap can split a reference or change the quote context.
 local function ambiguous_html_attribute(attribute, bufnr, included)
@@ -1306,10 +1455,9 @@ local function ambiguous_html_attribute(attribute, bufnr, included)
       if value:find('&#%d') or value:find('&#[xX]%x') or value:find('&%a%w*;') then
         return true
       end
-      -- Legacy references can omit the semicolon before punctuation.
-      for name in value:gmatch('&(%a+)%f[^%w=]') do
-        name = name:lower()
-        if name == 'quot' or name == 'amp' or name == 'lt' or name == 'gt' then
+      -- Within attributes a following ASCII letter, digit or "=" blocks decoding.
+      for name in value:gmatch('&(%a%w*)%f[^%w=]') do
+        if legacy_references[name] then
           return true
         end
       end
@@ -1374,16 +1522,35 @@ function M.get_text_at_position(bufnr, row, col)
     if not text or not original.range then
       return nil, nil, true
     end
-    local context, ranges, combined = php_html_context(bufnr, child, tree, parents, range_cache)
-    if not context then
+    local context, ranges, combined, projections =
+      php_html_context(bufnr, child, tree, parents, range_cache)
+    local function finish(verified)
+      -- On Neovim 0.10 the query.get cache can lose
+      -- an entry during a long parse, even when the parser holds the query.
+      for lang, pending in pairs(projections.queries) do
+        if pending == true then
+          local ok, query = pcall(vim.treesitter.query.get, lang, 'injections')
+          if not ok then
+            html_context_cache[child] = nil
+            return nil, nil, true
+          end
+          projections.queries[lang] = query or false
+        end
+      end
+      if verified then
+        return text, kind, true
+      end
       return nil, nil, true
     end
-    local paths, boundaries = php_paths(target, ranges)
+    if not context then
+      return finish(false)
+    end
+    local paths, boundaries, prior = php_paths(target, ranges)
     if
       not paths
       or ambiguous_php_markup(target, tree:root(), context, ranges, boundaries, row, col, bufnr)
     then
-      return nil, nil, true
+      return finish(false)
     end
     local function agrees(projection)
       local projected = {}
@@ -1391,22 +1558,28 @@ function M.get_text_at_position(bufnr, row, col)
       return candidate == text and category == kind and vim.deep_equal(original, projected)
     end
     if combined and not agrees(combined) then
-      return nil, nil, true
+      return finish(false)
     end
-    for _, path in ipairs(paths) do
-      local html, projection = parse_regions(bufnr, 'html', path)
+    for index, path in ipairs(paths) do
+      local html, projection = parse_regions(bufnr, 'html', path, projections, index)
       if
         ambiguous_php_markup(target, html, html, path, boundaries, row, col, bufnr)
         or not agrees(projection)
       then
-        return nil, nil, true
+        return finish(false)
       end
     end
-    return text, kind, true
+    for index, path in ipairs(prior) do
+      local html = parse_regions(bufnr, 'html', path, projections, #paths + index)
+      if ambiguous_php_markup(target, html, html, path, boundaries, row, col, bufnr) then
+        return finish(false)
+      end
+    end
+    return finish(true)
   end
 
-  function resolve(language_tree, parent_ranges, ownership_ranges, in_php_markup, selection)
-    local tree = tree_at(language_tree, range, parent_ranges)
+  function resolve(language_tree, parent_ranges, ownership_ranges, in_php_markup, selection, pinned)
+    local tree = pinned or tree_at(language_tree, range, parent_ranges)
     local node = tree and tree:root():named_descendant_for_range(row, col, row, col)
     local path_candidate = dockerfile_candidate(language_tree, tree, row, bufnr, dockerfile_cache)
     local lang = language_tree.lang and language_tree:lang()
@@ -1420,7 +1593,7 @@ function M.get_text_at_position(bufnr, row, col)
     -- Insert-mode EOL lies at a comment's half-open end. Resolve only comments
     -- (or unparsed embedded content) there; do not expand string/code targets.
     if not target and previous_range then
-      local previous_tree = tree_at(language_tree, previous_range, parent_ranges)
+      local previous_tree = pinned or tree_at(language_tree, previous_range, parent_ranges)
       local previous_node = previous_tree
         and previous_tree:root():named_descendant_for_range(row, col - 1, row, col - 1)
       local previous_candidate =
@@ -1454,7 +1627,7 @@ function M.get_text_at_position(bufnr, row, col)
     -- PHP's text node spans all markup between PHP tags, including embedded code.
     local php_markup = lang == 'php' and target and target:type() == 'text'
     local html_code, language
-    local literal_text = php_html and tree and html_text_mode(tree:root(), bufnr, row, col)
+    local literal_text = php_html and tree and html_text_mode(tree, bufnr, row, col, included)
     if php_html and node then
       html_code, language = html_code_container(target or node, bufnr)
     end
@@ -1562,10 +1735,16 @@ function M.get_text_at_position(bufnr, row, col)
         local sr, sc, er, ec = html_code:range()
         body = { sr, sc + 1, er, ec - 1 }
       end
-      if not embedded or not body or not tree_at(embedded, body, child_ranges) then
+      if not embedded or not body or not contains(body, previous_range or range) then
         return nil, nil, true
       end
-      return resolve(embedded, child_ranges, child_ownership, false, selection)
+      -- An interpolation query may also inject a shorter tree at the cursor.
+      for _, candidate in pairs(embedded:trees()) do
+        if vim.deep_equal(included_ranges(range_cache, embedded, candidate), { body }) then
+          return resolve(embedded, child_ranges, child_ownership, false, selection, candidate)
+        end
+      end
+      return nil, nil, true
     end
     for _, child in pairs(language_tree:children()) do
       local child_tree = tree_at(child, range, child_ranges)

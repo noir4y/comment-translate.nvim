@@ -206,14 +206,23 @@ comment markers and inner quotes.
 In these templates, hover treats event handler attributes such as `onclick`,
 inline `style` values, and the contents of `py-script` and `py-repl` elements
 as code. Only a nested parser can select a comment or string within them.
-The JavaScript parser must cover the entire event handler value. The CSS
-parser must cover the entire inline style value. An HTML comment inside
-either attribute cannot by itself trigger translation.
-Executable attributes with potential HTML character references or values
-spanning PHP gaps are withheld because their decoded syntax may differ from
-the raw parse. Hover skips quoted values when PHP splits an attribute name,
-can supply its prefix, or separates the name from its value. Literal whitespace
+Hover uses the syntax tree for the entire value or body. If only a
+partial or combined injection covers the cursor, hover skips the target.
+Hover skips unquoted attribute values, including partial injections.
+An HTML comment inside an executable attribute cannot by itself trigger
+translation. Hover also skips executable attributes that span PHP gaps
+or contain potential HTML character references. This includes names
+such as `&nbsp` that HTML can decode without a semicolon.
+
+Inside `script` and `style` elements, the HTML parser can mistake a longer
+name such as `</script-item>` for the end of the code. Hover skips markup
+recovered this way until it can verify a matching end tag. In a
+double-escaped script, the first matching tag can leave the script open.
+
+Hover skips quoted values when PHP splits an attribute name, can supply
+its prefix, or separates the name from its value. Literal whitespace
 between PHP output and a complete attribute name keeps the name separate.
+
 Hover checks the source on both sides of PHP gaps, even when HTML
 implicitly closes an element. A gap in an opening tag name blocks its
 body. For a partial name, hover can resume after a matching explicit
@@ -242,8 +251,17 @@ of embedded code. For example, a JavaScript string can look like a comment
 when the parser joins two alternatives. Hover checks the markup paths
 through `if`, `switch`, `for`, `foreach`, `while` and `do` that contain the
 cursor. It includes skipped branches, possible switch fallthrough and
-zero iterations where allowed. Each parse must agree with the original
+zero iterations where allowed. A `break` or `continue` can skip markup that
+would otherwise close a code region. Hover checks the resulting paths
+and skips targets whose context it cannot verify. Each parse must agree
 on the language, node type, source range, target category and exact text.
+
+For a jump with an explicit level, hover checks all enclosing loops and
+switches as possible destinations. A previous iteration can leave an
+element open even if it never reaches the cursor. Hover checks those
+paths too. When markup precedes a `continue`, hover can skip the entire
+loop. If a loop can carry a text or code element into another iteration
+and expose different tags, hover can also skip later markup.
 
 Hover skips code regions that cross a loop boundary because repetition
 can change their syntax. A complete script inside the loop can still
@@ -251,6 +269,8 @@ provide comments. Hover also skips code split by PHP statements whose
 output it cannot verify. This can hide a real comment even when the PHP
 statement only assigns a variable.
 
+Hover can reuse parsed paths while the buffer, source ranges and
+injection queries stay the same. It checks the target at each position.
 Hover checks up to 16 markup paths per target. It skips the target if the
 limit is exceeded or a parser cannot verify the classification. Markup in
 an unsupported scope, such as a function declaration or a try block, can
