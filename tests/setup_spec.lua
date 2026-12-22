@@ -170,6 +170,193 @@ describe('translation work across setup', function()
     assert.equals(2, #jobs)
   end)
 
+  local function return_from_hover()
+    plugin.setup(ollama(false))
+    hover.show('popup')
+    vim.api.nvim_set_current_win(hover.winid())
+    plugin.setup({ immersive = { enabled = true } })
+    flush()
+    assert.equals(bufnr, vim.api.nvim_get_current_buf())
+    assert.is_true(commands.is_immersive_globally_enabled())
+    assert.is_false(commands.is_immersive_enabled(bufnr))
+  end
+
+  it('does not start immersive translation in the buffer exposed by a closing hover', function()
+    return_from_hover()
+    vim.api.nvim_exec_autocmds('BufWritePost', { buffer = bufnr })
+    assert.equals(0, #attempts)
+    assert.equals(0, #jobs)
+    other = buffer()
+    assert.equals(1, #jobs)
+    assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+  end)
+
+  it('turns global mode off without sending from a deferred buffer', function()
+    return_from_hover()
+    vim.cmd.CommentTranslateToggle()
+    other = buffer()
+    assert.is_false(commands.is_immersive_globally_enabled())
+    assert.equals(0, #attempts)
+    assert.equals(0, #jobs)
+  end)
+
+  it('honors an explicit update after returning from a hover', function()
+    return_from_hover()
+    assert.equals(0, #attempts)
+    vim.cmd.CommentTranslateUpdate()
+    assert.equals(1, #jobs)
+    assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+  end)
+
+  it('lets BufEnter restore the local provider after focusing a hover', function()
+    local function configure()
+      if vim.bo.filetype == 'lua' then
+        plugin.setup(ollama(true))
+      else
+        plugin.setup({ immersive = { enabled = true }, hover = { delay = 0 } })
+      end
+    end
+    local event = vim.api.nvim_create_autocmd('BufEnter', { callback = configure })
+    configure()
+    hover.show('popup')
+    vim.api.nvim_set_current_win(hover.winid())
+    flush()
+    vim.api.nvim_del_autocmd(event)
+    assert.equals(bufnr, vim.api.nvim_get_current_buf())
+    assert.equals('llm', require('comment-translate.config').config.translate_service)
+    assert.equals(2, #attempts)
+    assert.equals(2, #jobs)
+    for _, job in ipairs(jobs) do
+      assert.is_true(job.opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
+    end
+    finish(1)
+    assert.equals(0, marks(bufnr))
+    finish(2)
+    assert.equals(1, marks(bufnr))
+    assert.equals(3, #jobs)
+    assert.is_true(attempts[3] == 'second')
+  end)
+
+  for _, event in ipairs({ 'BufNew', 'FileType', 'WinNew', 'BufWinEnter', 'WinClosed' }) do
+    it('cancels an unfinished hover when ' .. event .. ' calls setup', function()
+      plugin.setup(ollama(false))
+      local wins = #vim.api.nvim_list_wins()
+      local buffers = #vim.api.nvim_list_bufs()
+      if event == 'WinClosed' then
+        hover.show('previous')
+        vim.api.nvim_set_current_win(hover.winid())
+      end
+      local reconfigured = false
+      vim.api.nvim_create_autocmd(event, {
+        pattern = event == 'FileType' and 'markdown' or '*',
+        once = true,
+        callback = function()
+          plugin.setup({})
+          plugin.setup({ immersive = { enabled = true } })
+          reconfigured = true
+        end,
+      })
+      hover.show('<!-- popup -->')
+      flush()
+      assert.is_true(reconfigured)
+      assert.equals(buffers, #vim.api.nvim_list_bufs())
+      assert.equals(wins, #vim.api.nvim_list_wins())
+      assert.is_nil(hover.winid())
+      assert.is_nil(hover.bufnr())
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+      hover.show('fresh')
+      assert.is_true(vim.api.nvim_win_is_valid(hover.winid()))
+    end)
+  end
+
+  it('defers translation when wiping the old hover calls setup', function()
+    plugin.setup(ollama(false))
+    hover.show('popup')
+    local reconfigured = false
+    vim.api.nvim_create_autocmd('BufWipeout', {
+      buffer = hover.bufnr(),
+      once = true,
+      callback = function()
+        plugin.setup({ immersive = { enabled = true } })
+        reconfigured = true
+      end,
+    })
+    plugin.setup({})
+    flush()
+    assert.is_true(reconfigured)
+    assert.equals(0, #attempts)
+    assert.equals(0, #jobs)
+  end)
+
+  it('leaves a hover buffer converted to an unsaved document open', function()
+    plugin.setup({})
+    hover.show('popup')
+    local win, buf = hover.winid(), hover.bufnr()
+    vim.api.nvim_set_current_win(win)
+    vim.cmd('setlocal buftype= bufhidden=wipe noswapfile')
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '未保存' })
+    plugin.setup({})
+    flush()
+    assert.is_true(vim.api.nvim_win_is_valid(win))
+    assert.equals(buf, vim.api.nvim_win_get_buf(win))
+    assert.is_true(vim.bo[buf].modified)
+    assert.is_true(vim.api.nvim_get_current_line() == '未保存')
+    assert.is_nil(hover.winid())
+    vim.api.nvim_win_close(win, true)
+  end)
+
+  it('keeps a newer hover opened during FileType reconfiguration', function()
+    plugin.setup({})
+    local first, second
+    vim.api.nvim_create_autocmd('FileType', {
+      pattern = 'markdown',
+      once = true,
+      callback = function(args)
+        first = args.buf
+        plugin.setup({})
+        hover.show('fresh')
+        second = hover.bufnr()
+      end,
+    })
+    local wins = #vim.api.nvim_list_wins()
+    hover.show('stale')
+    flush()
+    assert.is_false(vim.api.nvim_buf_is_valid(first))
+    assert.equals(wins + 1, #vim.api.nvim_list_wins())
+    assert.equals(second, vim.api.nvim_win_get_buf(hover.winid()))
+  end)
+
+  for _, when in ipairs({ 'before', 'after' }) do
+    it('preserves edits in a hover window repurposed ' .. when .. ' setup', function()
+      plugin.setup(ollama(false))
+      hover.show('popup')
+      local win, buf = hover.winid(), hover.bufnr()
+      vim.api.nvim_set_current_win(win)
+      if when == 'after' then
+        plugin.setup({})
+      end
+      assert.equals(win, vim.api.nvim_get_current_win())
+      vim.cmd('enew')
+      local replacement = vim.api.nvim_get_current_buf()
+      vim.bo[replacement].bufhidden = 'wipe'
+      vim.bo[replacement].swapfile = false
+      vim.api.nvim_buf_set_lines(replacement, 0, -1, false, { '未保存' })
+      if when == 'before' then
+        plugin.setup({})
+      end
+      flush()
+      assert.is_true(vim.api.nvim_win_is_valid(win))
+      assert.equals(replacement, vim.api.nvim_win_get_buf(win))
+      assert.is_true(vim.bo[replacement].modified)
+      assert.is_true(vim.api.nvim_get_current_line() == '未保存')
+      assert.is_false(vim.api.nvim_buf_is_valid(buf))
+      assert.is_nil(hover.winid())
+      assert.equals(0, #jobs)
+      vim.api.nvim_win_close(win, true)
+    end)
+  end
+
   for _, entry in ipairs({ 'hover_translate', 'hover_translate_on_demand' }) do
     it('ignores late ' .. entry .. ' results and allows a new manual hover', function()
       plugin.setup(ollama(false))
