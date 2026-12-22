@@ -55,12 +55,36 @@ function M.is_hover_buffer(bufnr)
 end
 
 function M.is_shared_result(bufnr)
-  return shared_results[bufnr] == true
+  return shared_results[bufnr] ~= nil
 end
 
-local function forget_result(_, bufnr)
-  shared_results[bufnr] = nil
-  return true
+local function protect_result(popup)
+  local buf, lines = popup.bufnr, popup.lines
+  if not lines or not vim.api.nvim_buf_is_loaded(buf) then
+    return
+  end
+  -- A save, a buftype change or a no-op rewrite can mark the document as
+  -- edited without changing any part of the translation.
+  local function forget()
+    shared_results[buf] = nil
+    return true
+  end
+  local function changed()
+    if
+      vim.api.nvim_buf_line_count(buf) ~= #lines
+      or not vim.deep_equal(lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+    then
+      return forget()
+    end
+  end
+  if not changed() then
+    shared_results[buf] = { source_bufnr = popup.source_bufnr }
+    vim.api.nvim_buf_attach(buf, false, {
+      on_lines = changed,
+      on_reload = changed,
+      on_detach = forget,
+    })
+  end
 end
 
 local function autocmd_buffer()
@@ -147,18 +171,13 @@ end
 
 local function release_buffer(popup)
   local buf = popup.bufnr
-  if not vim.api.nvim_buf_is_valid(buf) or edited(popup) then
+  if not vim.api.nvim_buf_is_valid(buf) then
     return
   end
-  if #vim.fn.win_findbuf(buf) == 0 then
+  if not edited(popup) and #vim.fn.win_findbuf(buf) == 0 then
     vim.api.nvim_buf_delete(buf, {})
   else
-    shared_results[buf] = true
-    vim.api.nvim_buf_attach(buf, false, {
-      on_lines = forget_result,
-      on_reload = forget_result,
-      on_detach = forget_result,
-    })
+    protect_result(popup)
   end
 end
 
@@ -277,6 +296,7 @@ local function open(popup, previous, lines, opts)
     return
   end
   vim.api.nvim_buf_set_lines(popup.bufnr, 0, -1, false, lines)
+  popup.lines = lines
   popup.tick = vim.api.nvim_buf_get_changedtick(popup.bufnr)
   vim.bo[popup.bufnr].filetype = 'markdown'
   if popup.cancelled then

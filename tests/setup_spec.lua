@@ -680,12 +680,19 @@ describe('translation work across setup', function()
     end)
   end
 
-  for _, event in ipairs({ 'CursorHold', 'CursorHoldI' }) do
-    it('excludes an unchanged result in a split from ' .. event .. ' and immersive', function()
+  for _, scenario in ipairs({ 'CursorHold', 'CursorHoldI', 'document', 'same text' }) do
+    it('skips automatic requests for unchanged split results (' .. scenario .. ')', function()
+      local event = scenario == 'CursorHoldI' and 'CursorHoldI' or 'CursorHold'
       plugin.setup(ollama(false))
-      translated_code()
+      local hover_window = translated_code()
       vim.cmd.vsplit()
       local split, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+      if scenario == 'document' then
+        vim.cmd('setlocal buftype= noswapfile modified')
+        assert.is_true(vim.bo[buf].modified)
+      elseif scenario == 'same text' then
+        vim.api.nvim_buf_set_lines(buf, 1, 2, false, { '-- nested' })
+      end
       local google = {
         hover = { enabled = true, auto = true, delay = 1 },
         immersive = { enabled = true },
@@ -695,6 +702,9 @@ describe('translation work across setup', function()
       flush()
       assert.is_nil(hover.winid())
       assert.equals(buf, vim.api.nvim_win_get_buf(split))
+      if scenario == 'same text' then
+        vim.api.nvim_buf_set_lines(buf, 1, 2, false, { '-- nested' })
+      end
       plugin.setup(google)
       vim.api.nvim_exec_autocmds('BufEnter', { buffer = buf })
       vim.api.nvim_exec_autocmds('BufWritePost', { buffer = buf })
@@ -724,8 +734,11 @@ describe('translation work across setup', function()
       assert.is_true(attempts[3] == 'changed')
       assert.is_true(jobs[3].opts.writer:match('data%-urlencode = "q=(.-)"') == 'changed')
       plugin.setup({})
+      if vim.api.nvim_win_is_valid(hover_window) then
+        vim.api.nvim_win_close(hover_window, false)
+      end
       vim.api.nvim_win_close(split, false)
-      vim.api.nvim_buf_delete(buf, {})
+      vim.api.nvim_buf_delete(buf, { force = true })
     end)
   end
 
