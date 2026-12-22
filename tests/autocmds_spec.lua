@@ -181,6 +181,9 @@ describe('timer_cleanup', function()
         close = function()
           hover_state.close_calls = hover_state.close_calls + 1
         end,
+        schedule_close = function()
+          hover_state.winid = nil
+        end,
         bufnr = function()
           return buffer1
         end,
@@ -659,7 +662,7 @@ describe('immersive hover buffer guard', function()
         bufnr = function()
           return hover_bufnr
         end,
-        skip_immersive_entry = function(bufnr)
+        defer_immersive = function(bufnr)
           return bufnr == hover_bufnr
         end,
       },

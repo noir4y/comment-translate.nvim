@@ -145,8 +145,10 @@ batches, and selection replacements. It clears inline translations in all
 buffers. HTTP requests already sent can finish. The plugin ignores their
 results and keeps previously cached translations.
 
-The plugin closes the hover after the current event. This lets your
-`BufEnter` handlers configure the source buffer when focus returns.
+The plugin closes the hover after the current event. If `WinEnter` or
+`BufEnter` handlers call `setup()` as focus returns, translation waits
+until the handlers finish. Only the final configuration can start a batch
+in the buffer that received focus.
 Before closing the window, the plugin checks that it still displays the
 original, unedited hover buffer. Otherwise, it leaves the window open.
 If you display the same buffer in a split or another tab, the plugin keeps

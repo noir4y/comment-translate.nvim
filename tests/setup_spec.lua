@@ -316,6 +316,121 @@ describe('translation work across setup', function()
     assert.is_true(attempts[3] == 'second')
   end)
 
+  for _, scenario in ipairs({
+    'setup',
+    'manual close',
+    'external close first',
+    'external close',
+    'external close with automatic hover',
+    'nested wait',
+    'disabled last',
+    'Google last',
+    'WinEnter only',
+  }) do
+    it('uses only the final configuration on focus restoration (' .. scenario .. ')', function()
+      local initial = ollama(false)
+      initial.hover.enabled = scenario == 'external close with automatic hover'
+      plugin.setup(initial)
+      hover.show('popup')
+      local win = hover.winid()
+      vim.api.nvim_set_current_win(win)
+      local google = { immersive = { enabled = true }, cache = { enabled = false } }
+      local entered, early = 0, 0
+      vim.api.nvim_create_autocmd('WinEnter', {
+        buffer = bufnr,
+        once = true,
+        callback = function()
+          entered = entered + 1
+          plugin.setup(scenario == 'Google last' and ollama(true) or google)
+          if scenario == 'nested wait' then
+            flush()
+          end
+          early = #attempts
+        end,
+      })
+      if scenario ~= 'WinEnter only' then
+        vim.api.nvim_create_autocmd('BufEnter', {
+          buffer = bufnr,
+          once = true,
+          callback = function()
+            entered = entered + 1
+            plugin.setup(
+              scenario == 'Google last' and google or ollama(scenario ~= 'disabled last')
+            )
+            early = #attempts
+          end,
+        })
+      end
+      local function close()
+        vim.api.nvim_win_close(win, false)
+      end
+      if scenario == 'manual close' then
+        hover.close()
+      elseif scenario == 'external close' or scenario == 'external close with automatic hover' then
+        close()
+      else
+        if scenario == 'external close first' then
+          vim.schedule(close)
+        end
+        plugin.setup({})
+      end
+      flush()
+      assert.equals(bufnr, vim.api.nvim_get_current_buf())
+      assert.equals(scenario == 'WinEnter only' and 1 or 2, entered)
+      assert.equals(0, early)
+      local enabled = scenario ~= 'disabled last'
+      assert.equals(enabled, commands.is_immersive_globally_enabled())
+      assert.equals(enabled, commands.is_immersive_enabled(bufnr))
+      assert.equals(enabled and 1 or 0, #attempts)
+      assert.equals(#attempts, #jobs)
+      if enabled then
+        assert.is_true(attempts[1] == '日本語')
+        local writer = jobs[1].opts.writer
+        if scenario == 'Google last' or scenario == 'WinEnter only' then
+          assert.is_true(writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+        else
+          assert.is_true(writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
+          local body = vim.json.decode(vim.json.decode(writer:match('data%-raw = ([^\n]+)')))
+          assert.is_true(body.messages[2].content:match('\n\n(.*)$') == '日本語')
+        end
+      end
+    end)
+  end
+
+  for _, reconfigure in ipairs({ true, false }) do
+    local name = reconfigure and 'a later BufEnter setup' or 'no configuration change'
+    it('guards a manual hover closed externally with ' .. name, function()
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'local x = 1' })
+      plugin.setup({
+        hover = { enabled = false },
+        immersive = { enabled = true },
+        cache = { enabled = false },
+      })
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { '-- 日本語' })
+      hover.show('popup')
+      local win, buf = hover.winid(), hover.bufnr()
+      vim.api.nvim_set_current_win(win)
+      if reconfigure then
+        vim.api.nvim_create_autocmd('BufEnter', {
+          buffer = bufnr,
+          once = true,
+          callback = function()
+            plugin.setup(ollama(true))
+          end,
+        })
+      end
+      vim.api.nvim_win_close(win, false)
+      flush()
+      assert.equals(reconfigure and 1 or 0, #attempts)
+      assert.equals(#attempts, #jobs)
+      if reconfigure then
+        assert.is_true(attempts[1] == '日本語')
+        assert.is_true(jobs[1].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
+      end
+      assert.is_false(vim.api.nvim_buf_is_valid(buf))
+    end)
+  end
+
   for _, event in ipairs({ 'BufNew', 'FileType', 'WinNew', 'BufWinEnter', 'WinClosed' }) do
     it('cancels an unfinished hover when ' .. event .. ' calls setup', function()
       plugin.setup(ollama(false))

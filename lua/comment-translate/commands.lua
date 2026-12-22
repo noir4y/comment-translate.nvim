@@ -46,8 +46,22 @@ end
 
 function M.init_immersive_globally(defer_current)
   immersive_global_enabled = true
-  if not defer_current then
-    M.enable_immersive()
+  if defer_current then
+    return
+  end
+  local bufnr = vim.api.nvim_get_current_buf()
+  local settings = config.config
+  local function start()
+    if
+      immersive_global_enabled
+      and settings == config.config
+      and bufnr == vim.api.nvim_get_current_buf()
+    then
+      M.enable_immersive(bufnr)
+    end
+  end
+  if not ui.hover.defer_immersive(bufnr, start) then
+    start()
   end
 end
 

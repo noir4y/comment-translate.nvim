@@ -64,6 +64,15 @@ function M.setup_hover(config, parser, translate, ui)
   manual_hover_refs.translate = translate
   manual_hover_refs.ui = ui
 
+  vim.api.nvim_create_autocmd('WinClosed', {
+    group = hover_group,
+    callback = function(args)
+      if ui.hover.is_hover_window and ui.hover.is_hover_window(tonumber(args.match)) then
+        ui.hover.schedule_close()
+      end
+    end,
+  })
+
   local settings = config.config
   if not settings.hover.enabled then
     return
@@ -194,7 +203,7 @@ function M.setup_immersive(commands, ui)
     group = immersive_group,
     callback = function()
       local bufnr = vim.api.nvim_get_current_buf()
-      if ui.hover.skip_immersive_entry(bufnr) then
+      if ui.hover.defer_immersive(bufnr) then
         return
       end
 

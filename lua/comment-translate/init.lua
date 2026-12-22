@@ -39,7 +39,6 @@ function M.setup(user_config)
   end
 
   local bufnr = vim.api.nvim_get_current_buf()
-  local from_hover = ui.hover.defer_immersive(bufnr)
   config.setup(user_config)
   local settings = config.config
   commands.disable_immersive_globally()
@@ -53,7 +52,7 @@ function M.setup(user_config)
   autocmds.setup_immersive(commands, ui)
 
   if settings.immersive.enabled then
-    commands.init_immersive_globally(from_hover or bufnr ~= vim.api.nvim_get_current_buf())
+    commands.init_immersive_globally(bufnr ~= vim.api.nvim_get_current_buf())
   end
 end
 

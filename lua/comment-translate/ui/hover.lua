@@ -5,7 +5,7 @@ local buffer_revision = require('comment-translate.buffer_revision')
 local active
 local opening
 local hover_buffers = {}
-local pending_focus
+local focused_hover
 local closing
 
 local manual_generation = 0
@@ -58,30 +58,42 @@ local function autocmd_buffer()
   return ok and tonumber(buf) or nil
 end
 
-function M.defer_immersive(bufnr)
-  if opening or closing == 'cleanup' or M.is_hover_buffer(bufnr) then
-    return true
-  end
-  return next(hover_buffers) ~= nil and M.is_hover_buffer(autocmd_buffer())
-end
-
-function M.skip_immersive_entry(bufnr)
+function M.defer_immersive(bufnr, start)
+  local win = vim.api.nvim_get_current_win()
   local popup = hover_buffers[bufnr]
-  if popup and popup.pending then
-    pending_focus = popup
+  if popup and popup.winid == win then
+    focused_hover = popup
   end
-  if closing or popup then
+  if opening or popup or (closing and not closing.restoring) then
     return true
   end
-  local previous = pending_focus
-  if not previous then
+  if next(hover_buffers) and M.is_hover_buffer(autocmd_buffer()) then
+    return true
+  end
+
+  local previous = closing or focused_hover
+  if not previous or not (closing or previous.pending) then
+    focused_hover = nil
     return false
   end
-  if previous.winid == vim.api.nvim_get_current_win() then
+  if previous.winid == win then
     return true
   end
-  pending_focus = nil
-  return previous.source_bufnr == bufnr or not vim.api.nvim_win_is_valid(previous.winid)
+  if not closing then
+    if not previous.destination then
+      previous.destination = vim.api.nvim_win_is_valid(previous.winid) and previous.source_bufnr
+        or bufnr
+    end
+    if bufnr ~= previous.destination then
+      focused_hover = nil
+      return false
+    end
+  end
+  -- WinEnter and BufEnter can both configure the destination before focus settles.
+  if start then
+    previous.on_return = start
+  end
+  return true
 end
 
 local function focused(popup)
@@ -111,11 +123,11 @@ end
 local function close_resources(popup)
   if focused(popup) and not edited(popup) then
     local previous = vim.fn.winnr('#')
-    closing = 'restore_focus'
+    popup.restoring = true
     vim.api.nvim_set_current_win(vim.fn.win_getid(previous > 0 and previous or 1))
+    popup.restoring = false
   end
 
-  closing = 'cleanup'
   if owns_window(popup) then
     if focused(popup) or edited(popup) then
       return
@@ -127,14 +139,18 @@ end
 
 local function dispose(popup)
   local previous = closing
+  closing = popup
   local ok, err = pcall(close_resources, popup)
   closing = previous
-  if pending_focus == popup then
-    pending_focus = nil
+  if focused_hover == popup then
+    focused_hover = nil
   end
   hover_buffers[popup.bufnr] = nil
   if not ok then
     error(err)
+  end
+  if popup.on_return then
+    popup.on_return()
   end
 end
 
@@ -147,15 +163,10 @@ local function detach()
   return popup
 end
 
-function M.reset()
-  manual_generation = manual_generation + 1
-  local popup = detach()
-  if not popup then
-    return
-  end
+local function schedule_dispose(popup)
   popup.pending = true
   if focused(popup) then
-    pending_focus = popup
+    focused_hover = popup
   end
   local function finish()
     -- vim.wait() can run scheduled callbacks mid-close or before the returning BufEnter.
@@ -168,9 +179,30 @@ function M.reset()
   vim.schedule(finish)
 end
 
-function M.close()
+function M.schedule_close()
   local popup = detach()
   if popup then
+    schedule_dispose(popup)
+  end
+end
+
+function M.reset()
+  manual_generation = manual_generation + 1
+  M.schedule_close()
+end
+
+function M.close()
+  local popup = detach()
+  if not popup then
+    return
+  end
+  if
+    focused_hover == popup
+    and popup.winid ~= vim.api.nvim_get_current_win()
+    and vim.fn.state('x') ~= ''
+  then
+    schedule_dispose(popup)
+  else
     dispose(popup)
   end
 end
