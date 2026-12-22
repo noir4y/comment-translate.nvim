@@ -232,7 +232,7 @@ describe('visual selection replacement', function()
     vim.o.selection = 'inclusive'
     vim.o.virtualedit = ''
     saved_registers = {}
-    for _, name in ipairs({ 'z', '0', '"' }) do
+    for _, name in ipairs({ 'q', 'z', '0', '"' }) do
       saved_registers[name] = vim.fn.getreginfo(name)
     end
     saved_leader = vim.g.mapleader
@@ -273,7 +273,7 @@ describe('visual selection replacement', function()
     vim.notify = original_notify
     vim.o.selection = saved_options.selection
     vim.o.virtualedit = saved_options.virtualedit
-    for _, name in ipairs({ 'z', '0', '"' }) do
+    for _, name in ipairs({ 'q', 'z', '0', '"' }) do
       vim.fn.setreg(name, saved_registers[name])
     end
     vim.g.mapleader = saved_leader
@@ -298,6 +298,36 @@ describe('visual selection replacement', function()
       end
     end
     other_bufnr = nil
+  end)
+
+  for _, case in ipairs({
+    { mode = 'characterwise', macro = 'gg0vl,trj', source = 'あい', result = 'Tabcdefgh' },
+    { mode = 'linewise', macro = 'gg0V,trj', source = 'あいabcdefgh', result = 'T' },
+  }) do
+    it('should capture the ' .. case.mode .. ' selection before the next macro motion', function()
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'あいabcdefgh', 'ijklmnop' })
+      vim.fn.setreg('q', case.macro, 'v')
+      keys('@q')
+
+      assert.equals(1, #calls)
+      assert.is_true(calls[1] == case.source)
+      assert.equals('n', vim.fn.mode())
+      assert.equals(2, vim.fn.line('.'))
+      callback('T')
+      assert.is_true(vim.deep_equal(lines(), { case.result, 'ijklmnop' }))
+    end)
+  end
+
+  it('should skip replacement after a later edit in the same macro', function()
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'あいabcdefgh', 'ijklmnop' })
+    vim.fn.setreg('q', 'gg0vl,trj0rX', 'v')
+    keys('@q')
+
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == 'あい')
+    callback('T')
+    assert.is_true(vim.deep_equal(lines(), { 'あいabcdefgh', 'Xjklmnop' }))
+    assert.matches('buffer changed', notifications[#notifications])
   end)
 
   local characterwise_cases = {
