@@ -89,6 +89,7 @@ function M.enable_immersive(bufnr)
   local state = get_state(bufnr)
 
   if state.enabled or skip_entry then
+    skip_entry = false
     return
   end
 

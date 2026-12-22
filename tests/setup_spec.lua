@@ -11,11 +11,12 @@ describe('translation work across setup', function()
     }
   end
 
-  local function buffer()
+  local function buffer(first)
     local buf = vim.api.nvim_create_buf(false, true)
     vim.bo[buf].filetype = 'lua'
     vim.bo[buf].commentstring = '-- %s'
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '-- 日本語', 'local x = 1', '-- second' })
+    local lines = { '-- ' .. (first or '日本語'), 'local x = 1', '-- second' }
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.api.nvim_set_current_buf(buf)
     vim.api.nvim_win_set_cursor(0, { 1, 3 })
     return buf
@@ -280,33 +281,41 @@ describe('translation work across setup', function()
     end)
   end
 
-  it('does not start a new provider from the BufLeave of a result', function()
-    plugin.setup(ollama(false))
-    local src = vim.api.nvim_get_current_win()
-    hover.show('popup')
-    vim.api.nvim_set_current_win(hover.winid())
-    vim.api.nvim_create_autocmd('BufLeave', {
-      buffer = hover.bufnr(),
-      once = true,
-      callback = function()
-        plugin.setup({ immersive = { enabled = true } })
-        flush()
-      end,
-    })
-    vim.api.nvim_set_current_win(src)
-    vim.wait(40, function()
-      return #jobs > 0
+  for _, action in ipairs({ 'explicit update', 'immediate switch' }) do
+    it('skips only the entry from a hover BufLeave setup (' .. action .. ')', function()
+      plugin.setup(ollama(false))
+      local src = vim.api.nvim_get_current_win()
+      hover.show('popup')
+      vim.api.nvim_set_current_win(hover.winid())
+      vim.api.nvim_create_autocmd('BufLeave', {
+        buffer = hover.bufnr(),
+        once = true,
+        callback = function()
+          plugin.setup({ immersive = { enabled = true } })
+          flush()
+        end,
+      })
+      vim.api.nvim_set_current_win(src)
+      assert.is_true(commands.is_immersive_globally_enabled())
+      assert.is_false(commands.is_immersive_enabled(bufnr))
+      assert.equals(0, #jobs)
+      local expected = '日本語'
+      if action == 'explicit update' then
+        vim.cmd.CommentTranslateUpdate()
+      else
+        expected = 'other document'
+        other = buffer(expected)
+        assert.is_false(commands.is_immersive_enabled(bufnr))
+      end
+      assert.is_true(commands.is_immersive_enabled(other or bufnr))
+      assert.is_true(vim.wait(1000, function()
+        return #jobs > 0
+      end))
+      assert.equals(1, #jobs)
+      assert.equals(1, #attempts)
+      assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == expected)
     end)
-    assert.is_true(commands.is_immersive_globally_enabled())
-    assert.equals(0, #jobs)
-    vim.cmd.CommentTranslateUpdate()
-    assert.equals(1, #jobs)
-    assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
-    other = buffer()
-    flush()
-    assert.equals(2, #jobs)
-    assert.is_true(jobs[2].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
-  end)
+  end
 
   for _, entry in ipairs({ 'hover_translate', 'hover_translate_on_demand' }) do
     it('ignores late ' .. entry .. ' results and allows a new manual hover', function()
