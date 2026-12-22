@@ -303,6 +303,8 @@ The plugin closes the hover after the current event. This lets your
 |BufEnter| handlers configure the source buffer when focus returns.
 Before closing the window, the plugin checks that it still displays the
 original, unedited hover buffer. Otherwise, it leaves the window open.
+If you display the same buffer in a split or another tab, the plugin keeps
+that window and its buffer.
 
 Each call starts with the defaults. Omitting `translate_service` selects Google.
 If both `immersive.enabled` and `targets.comment` are true, the plugin can send

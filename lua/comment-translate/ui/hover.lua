@@ -89,8 +89,23 @@ local function focused(popup)
 end
 
 local function edited(popup)
+  -- Unloading can advance changedtick without changing the text.
   return vim.bo[popup.bufnr].modified
-    or (popup.tick and vim.api.nvim_buf_get_changedtick(popup.bufnr) ~= popup.tick)
+    or (
+      vim.api.nvim_buf_is_loaded(popup.bufnr)
+      and popup.tick
+      and vim.api.nvim_buf_get_changedtick(popup.bufnr) ~= popup.tick
+    )
+end
+
+local function release_buffer(popup)
+  local buf = popup.bufnr
+  if not vim.api.nvim_buf_is_valid(buf) or edited(popup) then
+    return
+  end
+  if #vim.fn.win_findbuf(buf) == 0 then
+    vim.api.nvim_buf_delete(buf, {})
+  end
 end
 
 local function close_resources(popup)
@@ -107,9 +122,7 @@ local function close_resources(popup)
     end
     vim.api.nvim_win_close(popup.winid, false)
   end
-  if vim.api.nvim_buf_is_valid(popup.bufnr) and not edited(popup) then
-    vim.api.nvim_buf_delete(popup.bufnr, {})
-  end
+  release_buffer(popup)
 end
 
 local function dispose(popup)

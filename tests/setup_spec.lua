@@ -447,6 +447,74 @@ describe('translation work across setup', function()
     assert.equals(second, vim.api.nvim_win_get_buf(hover.winid()))
   end)
 
+  for _, action in ipairs({ 'setup', 'close', 'replace', 'setup across tabs' }) do
+    it('keeps a user window sharing the hover buffer during ' .. action, function()
+      plugin.setup(ollama(false))
+      hover.show('popup')
+      local win, buf = hover.winid(), hover.bufnr()
+      vim.api.nvim_set_current_win(win)
+      vim.cmd(action == 'setup across tabs' and 'tab split' or 'vsplit')
+      local split = vim.api.nvim_get_current_win()
+      assert.equals(buf, vim.api.nvim_win_get_buf(split))
+      local left = false
+      local id = vim.api.nvim_create_autocmd('WinLeave', {
+        buffer = buf,
+        callback = function()
+          if vim.api.nvim_get_current_win() == split then
+            left = true
+            vim.cmd('enew')
+            vim.cmd('setlocal bufhidden=wipe noswapfile')
+            vim.api.nvim_buf_set_lines(0, 0, -1, false, { '未保存' })
+          end
+        end,
+      })
+      if action == 'close' then
+        hover.close()
+      elseif action == 'replace' then
+        hover.show('fresh')
+      else
+        plugin.setup({})
+      end
+      flush()
+      pcall(vim.api.nvim_del_autocmd, id)
+      assert.is_false(left)
+      assert.is_false(vim.api.nvim_win_is_valid(win))
+      assert.equals(split, vim.api.nvim_get_current_win())
+      assert.equals(buf, vim.api.nvim_win_get_buf(split))
+      assert.is_true(vim.api.nvim_get_current_line() == 'popup')
+      assert.is_false(hover.is_hover_buffer(buf))
+      assert.equals(0, #jobs)
+      hover.close()
+      vim.api.nvim_win_close(split, false)
+      vim.api.nvim_buf_delete(buf, {})
+    end)
+  end
+
+  for _, mode in ipairs({ 'hide', 'wipe', 'delete', 'unload' }) do
+    it('releases unused hover buffers with bufhidden=' .. mode, function()
+      plugin.setup(ollama(false))
+      local id = vim.api.nvim_create_autocmd('FileType', {
+        pattern = 'markdown',
+        callback = function(args)
+          vim.bo[args.buf].bufhidden = mode
+        end,
+      })
+      local buffers = {}
+      for _ = 1, 5 do
+        hover.show('popup')
+        table.insert(buffers, hover.bufnr())
+        hover.close()
+      end
+      vim.api.nvim_del_autocmd(id)
+      flush()
+      assert.equals(5, #buffers)
+      for _, buf in ipairs(buffers) do
+        assert.is_false(vim.api.nvim_buf_is_valid(buf))
+      end
+      assert.equals(0, #jobs)
+    end)
+  end
+
   for _, edit in ipairs({ 'replace', 'modify', 'edit in place' }) do
     it('keeps edits made during WinLeave (' .. edit .. ')', function()
       plugin.setup(ollama(false))
