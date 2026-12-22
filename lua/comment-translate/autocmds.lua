@@ -194,7 +194,7 @@ function M.setup_immersive(commands, ui)
     group = immersive_group,
     callback = function()
       local bufnr = vim.api.nvim_get_current_buf()
-      if ui.hover.closing or is_hover_buffer(ui, bufnr) then
+      if ui.hover.skip_immersive_entry(bufnr) then
         return
       end
 

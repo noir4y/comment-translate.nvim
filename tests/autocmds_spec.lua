@@ -659,7 +659,7 @@ describe('immersive hover buffer guard', function()
         bufnr = function()
           return hover_bufnr
         end,
-        is_hover_buffer = function(bufnr)
+        skip_immersive_entry = function(bufnr)
           return bufnr == hover_bufnr
         end,
       },

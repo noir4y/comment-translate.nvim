@@ -5,6 +5,8 @@ local buffer_revision = require('comment-translate.buffer_revision')
 local active
 local opening
 local hover_buffers = {}
+local pending_focus
+local closing
 
 local manual_generation = 0
 
@@ -48,37 +50,79 @@ function M.is_hover_window(winid)
 end
 
 function M.is_hover_buffer(bufnr)
-  return hover_buffers[bufnr] == true and vim.api.nvim_buf_is_valid(bufnr)
+  return hover_buffers[bufnr] ~= nil and vim.api.nvim_buf_is_valid(bufnr)
+end
+
+local function autocmd_buffer()
+  local ok, buf = pcall(vim.fn.expand, '<abuf>')
+  return ok and tonumber(buf) or nil
 end
 
 function M.defer_immersive(bufnr)
-  return opening ~= nil or M.closing == 'cleanup' or M.is_hover_buffer(bufnr)
+  if opening or closing == 'cleanup' or M.is_hover_buffer(bufnr) then
+    return true
+  end
+  return next(hover_buffers) ~= nil and M.is_hover_buffer(autocmd_buffer())
 end
 
-local function close_resource(reason, close, ...)
-  local previous = M.closing
-  M.closing = reason
-  local ok, err = pcall(close, ...)
-  M.closing = previous
-  if not ok then
-    error(err)
+function M.skip_immersive_entry(bufnr)
+  local popup = hover_buffers[bufnr]
+  if popup and popup.pending then
+    pending_focus = popup
+  end
+  if closing or popup then
+    return true
+  end
+  local previous = pending_focus
+  if not previous then
+    return false
+  end
+  if previous.winid == vim.api.nvim_get_current_win() then
+    return true
+  end
+  pending_focus = nil
+  return previous.source_bufnr == bufnr or not vim.api.nvim_win_is_valid(previous.winid)
+end
+
+local function focused(popup)
+  return popup.winid == vim.api.nvim_get_current_win() and owns_window(popup)
+end
+
+local function edited(popup)
+  return vim.bo[popup.bufnr].modified
+    or (popup.tick and vim.api.nvim_buf_get_changedtick(popup.bufnr) ~= popup.tick)
+end
+
+local function close_resources(popup)
+  if focused(popup) and not edited(popup) then
+    local previous = vim.fn.winnr('#')
+    closing = 'restore_focus'
+    vim.api.nvim_set_current_win(vim.fn.win_getid(previous > 0 and previous or 1))
+  end
+
+  closing = 'cleanup'
+  if owns_window(popup) then
+    if focused(popup) or edited(popup) then
+      return
+    end
+    vim.api.nvim_win_close(popup.winid, false)
+  end
+  if vim.api.nvim_buf_is_valid(popup.bufnr) and not edited(popup) then
+    vim.api.nvim_buf_delete(popup.bufnr, {})
   end
 end
 
 local function dispose(popup)
-  if owns_window(popup) and not vim.bo[popup.bufnr].modified then
-    local focused = popup.winid == vim.api.nvim_get_current_win()
-    close_resource(
-      focused and 'restore_focus' or 'cleanup',
-      vim.api.nvim_win_close,
-      popup.winid,
-      false
-    )
-  end
-  if vim.api.nvim_buf_is_valid(popup.bufnr) and not vim.bo[popup.bufnr].modified then
-    close_resource('cleanup', vim.api.nvim_buf_delete, popup.bufnr, {})
+  local previous = closing
+  local ok, err = pcall(close_resources, popup)
+  closing = previous
+  if pending_focus == popup then
+    pending_focus = nil
   end
   hover_buffers[popup.bufnr] = nil
+  if not ok then
+    error(err)
+  end
 end
 
 local function detach()
@@ -96,14 +140,19 @@ function M.reset()
   if not popup then
     return
   end
-  if not owns_window(popup) or popup.winid ~= vim.api.nvim_get_current_win() then
-    dispose(popup)
-    return
+  popup.pending = true
+  if focused(popup) then
+    pending_focus = popup
   end
-  -- Let the enclosing BufEnter finish so the source buffer's BufEnter can run.
-  vim.schedule(function()
+  local function finish()
+    -- vim.wait() can run scheduled callbacks mid-close or before the returning BufEnter.
+    if vim.fn.state('x') ~= '' then
+      vim.defer_fn(finish, 10)
+      return
+    end
     dispose(popup)
-  end)
+  end
+  vim.schedule(finish)
 end
 
 function M.close()
@@ -121,11 +170,12 @@ local function open(popup, previous, lines, opts)
     return
   end
   popup.bufnr = vim.api.nvim_create_buf(false, true)
-  hover_buffers[popup.bufnr] = true
+  hover_buffers[popup.bufnr] = popup
   if popup.cancelled then
     return
   end
   vim.api.nvim_buf_set_lines(popup.bufnr, 0, -1, false, lines)
+  popup.tick = vim.api.nvim_buf_get_changedtick(popup.bufnr)
   vim.bo[popup.bufnr].filetype = 'markdown'
   if popup.cancelled then
     return
@@ -179,7 +229,7 @@ function M.show(text, opts)
   local lines = vim.split(text, '\n')
   local previous = detach()
   local parent = opening
-  local popup = {}
+  local popup = { source_bufnr = vim.api.nvim_get_current_buf() }
   opening = popup
   local ok, err = pcall(open, popup, previous, lines, opts or {})
   opening = parent
