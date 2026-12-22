@@ -67,16 +67,24 @@ function M.setup_hover(config, parser, translate, ui)
   -- during the same event. Replacing them would skip that event entirely.
   if manual_hover_refs.ui ~= ui then
     local focus_group = vim.api.nvim_create_augroup('CommentTranslateHoverFocus', { clear = true })
+    local focused_window = vim.api.nvim_get_current_win()
     vim.api.nvim_create_autocmd({ 'WinLeave', 'BufLeave' }, {
       group = focus_group,
       callback = function(args)
-        ui.hover.on_leave(args.buf)
+        -- nvim_win_set_buf can run BufLeave in an unfocused preview window.
+        if args.event == 'WinLeave' then
+          focused_window = nil
+          ui.hover.on_leave(args.buf, true)
+        elseif vim.api.nvim_get_current_win() == focused_window then
+          ui.hover.on_leave(args.buf, false)
+        end
         cleanup_timer(args.buf)
       end,
     })
     vim.api.nvim_create_autocmd('WinEnter', {
       group = focus_group,
       callback = function(args)
+        focused_window = vim.api.nvim_get_current_win()
         ui.hover.on_enter(args.buf)
       end,
     })

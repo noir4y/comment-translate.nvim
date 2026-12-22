@@ -253,14 +253,11 @@ describe('translation work across setup', function()
 
   for _, timing in ipairs({ 'after cleanup', 'immediately', 'with a prior BufLeave setup' }) do
     it('translates a normal window and a subsequent return ' .. timing, function()
-      plugin.setup(ollama(false))
       local target = vim.api.nvim_get_current_win()
       other = buffer()
       vim.api.nvim_buf_set_lines(other, 0, -1, false, { '-- another' })
       vim.cmd.vsplit()
       vim.api.nvim_set_current_buf(bufnr)
-      hover.show('popup')
-      vim.api.nvim_set_current_win(hover.winid())
       local same_window = timing == 'with a prior BufLeave setup'
       if same_window then
         vim.api.nvim_create_autocmd('BufLeave', {
@@ -271,6 +268,9 @@ describe('translation work across setup', function()
           end,
         })
       end
+      plugin.setup(ollama(false))
+      hover.show('popup')
+      vim.api.nvim_set_current_win(hover.winid())
       plugin.setup({ immersive = { enabled = true } })
       vim.api.nvim_set_current_win(target)
       if timing == 'after cleanup' then
@@ -676,50 +676,78 @@ describe('translation work across setup', function()
     end)
   end
 
-  it('keeps a return pending while WinEnter changes a different preview window', function()
-    plugin.setup(ollama(false))
-    local src = vim.api.nvim_get_current_win()
-    vim.cmd.vsplit()
-    local preview = vim.api.nvim_get_current_win()
-    other = buffer()
-    vim.api.nvim_set_current_win(src)
-    translated_code()
-    local third = vim.api.nvim_create_buf(false, true)
-    vim.api.nvim_create_autocmd('WinEnter', {
-      buffer = bufnr,
-      nested = true,
-      once = true,
-      callback = function()
+  for _, phase in ipairs({ 'before', 'during' }) do
+    it('ignores preview changes ' .. phase .. ' a hover return', function()
+      plugin.setup(ollama(false))
+      local src = vim.api.nvim_get_current_win()
+      vim.cmd.vsplit()
+      local preview = vim.api.nvim_get_current_win()
+      other = buffer()
+      local shared
+      if phase == 'before' then
+        hover.show('first')
+        shared = hover.bufnr()
+        vim.api.nvim_win_set_buf(preview, shared)
+        plugin.setup(ollama(false))
+        flush()
+        assert.is_true(hover.is_shared_result(shared))
+      end
+      vim.api.nvim_set_current_win(src)
+      translated_code()
+      local third = vim.api.nvim_create_buf(false, true)
+      if shared then
+        flush()
         vim.api.nvim_win_set_buf(preview, third)
-        plugin.setup({ immersive = { enabled = true } })
-      end,
-    })
-    vim.api.nvim_create_autocmd('BufEnter', {
-      buffer = bufnr,
-      once = true,
-      callback = function()
-        plugin.setup(ollama(true))
-      end,
-    })
-    vim.api.nvim_set_current_win(src)
-    flush()
-    assert.equals(third, vim.api.nvim_win_get_buf(preview))
-    vim.api.nvim_win_close(preview, false)
-    vim.api.nvim_buf_delete(third, {})
-    assert.equals(2, #attempts)
-    assert.equals(2, #jobs)
-    assert.is_true(attempts[2] == '日本語')
-    assert.is_true(jobs[2].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
-  end)
+      end
+      vim.api.nvim_create_autocmd('WinEnter', {
+        buffer = bufnr,
+        nested = true,
+        once = true,
+        callback = function()
+          if not shared then
+            vim.api.nvim_win_set_buf(preview, third)
+          end
+          plugin.setup({ immersive = { enabled = true } })
+        end,
+      })
+      vim.api.nvim_create_autocmd('BufEnter', {
+        buffer = bufnr,
+        once = true,
+        callback = function()
+          plugin.setup(ollama(true))
+        end,
+      })
+      vim.api.nvim_set_current_win(src)
+      flush()
+      assert.equals(third, vim.api.nvim_win_get_buf(preview))
+      vim.api.nvim_win_close(preview, false)
+      vim.api.nvim_buf_delete(third, {})
+      if shared then
+        vim.api.nvim_buf_delete(shared, {})
+      end
+      assert.equals(2, #attempts)
+      assert.equals(2, #jobs)
+      assert.is_true(attempts[2] == '日本語')
+      assert.is_true(jobs[2].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
+    end)
+  end
 
-  for _, order in ipairs({ 'plugin first', 'save first', 'edit after save', 'setup after save' }) do
-    it('refreshes a separate saved buffer during external closure (' .. order .. ')', function()
+  for _, order in ipairs({
+    'plugin first',
+    'save first',
+    'edit after save',
+    'setup after save',
+    'save source',
+    'manual close',
+    'manual close and save source',
+  }) do
+    it('refreshes a separate saved buffer during closure (' .. order .. ')', function()
       local src = vim.api.nvim_get_current_win()
       vim.cmd.vsplit()
       local target = vim.api.nvim_get_current_win()
       other = buffer()
       vim.api.nvim_set_current_win(src)
-      local third = vim.api.nvim_create_buf(false, true)
+      local third = order:find('save source') and bufnr or vim.api.nvim_create_buf(false, true)
       local ready = false
       if order == 'plugin first' then
         plugin.setup(ollama(false))
@@ -746,15 +774,23 @@ describe('translation work across setup', function()
       flush()
       vim.bo[third].filetype = 'lua'
       vim.bo[third].commentstring = '-- %s'
+      vim.api.nvim_buf_set_lines(third, 0, -1, false, { 'local x = 1' })
       commands.enable_immersive(third)
       vim.api.nvim_buf_set_lines(third, 0, -1, false, { '-- saved' })
       ready = true
-      vim.api.nvim_win_close(win, false)
+      if order:find('manual close') then
+        hover.close()
+      else
+        vim.api.nvim_win_close(win, false)
+      end
       vim.api.nvim_del_autocmd(id)
       flush()
       assert.equals(target, vim.api.nvim_get_current_win())
+      plugin.setup({})
       vim.api.nvim_win_close(target, false)
-      vim.api.nvim_buf_delete(third, {})
+      if third ~= bufnr then
+        vim.api.nvim_buf_delete(third, {})
+      end
       local stale = order == 'edit after save' or order == 'setup after save'
       assert.equals(stale and 1 or 2, #jobs)
       assert.equals(#jobs, #attempts)

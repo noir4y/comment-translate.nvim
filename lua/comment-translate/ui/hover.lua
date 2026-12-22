@@ -108,7 +108,7 @@ local function begin_return(popup)
   if not popup or popup == closing or (departure and departure.popup == popup) then
     return
   end
-  local move = { popup = popup, window = vim.api.nvim_get_current_win() }
+  local move = { popup = popup }
   departure = move
   after_events(function()
     if departure == move then
@@ -121,11 +121,10 @@ local function begin_return(popup)
 end
 
 function M.on_enter(bufnr)
-  local move = departure
+  local move = closing or departure
   if not move then
     return
   end
-  move.window = vim.api.nvim_get_current_win()
   move.destination = bufnr
   local writes = move.writes
   move.writes = nil
@@ -138,14 +137,14 @@ function M.on_enter(bufnr)
   end
 end
 
-function M.on_leave(bufnr)
-  -- Setting the buffer of a background window also triggers BufLeave.
-  if departure and departure.window ~= vim.api.nvim_get_current_win() then
-    return
-  end
+function M.on_leave(bufnr, changing_window)
   local result = result_for(bufnr)
   if result then
     begin_return(result)
+    if changing_window and departure then
+      departure.destination = nil
+      departure.changing_window = true
+    end
   else
     -- Leaving an ordinary window starts a new move, even in the same
     -- event loop turn. Saving another buffer does not.
@@ -170,23 +169,30 @@ function M.defer_automatic(bufnr, start, refresh)
   if not move then
     return false
   end
+
+  -- During WinEnter the only saved document that needs the return guard
+  -- is the one actually exposed, regardless of which result was focused.
+  if refresh and (closing or move.changing_window) then
+    if move.destination then
+      return move.destination == bufnr
+    end
+    -- An earlier WinEnter handler can save documents before we know the
+    -- destination. Replay only independent writes that are still current.
+    local current = buffer_revision.capture(bufnr)
+    move.writes = move.writes or {}
+    move.writes[bufnr] = function()
+      if current() then
+        refresh(bufnr)
+      end
+    end
+    return true
+  end
   if not closing then
     local previous = move.popup
     -- External closure can expose a different window. No automatic request
     -- (including a nested save) gets to choose or consume the return target.
     local closed = previous.winid and not vim.api.nvim_win_is_valid(previous.winid)
     local exposed = closed and (not move.destination or move.destination == bufnr)
-    -- An earlier WinEnter handler can save several buffers before we know
-    -- which one was exposed. Only refresh other, still unchanged documents.
-    if refresh and closed and not move.destination and not previous.sources[bufnr] then
-      local current = buffer_revision.capture(bufnr)
-      move.writes = move.writes or {}
-      move.writes[bufnr] = function()
-        if current() then
-          refresh(bufnr)
-        end
-      end
-    end
     if not exposed and not previous.sources[bufnr] then
       return previous.winid == vim.api.nvim_get_current_win()
     end
@@ -314,6 +320,9 @@ function M.reset()
   manual_generation = manual_generation + 1
   if departure then
     departure.writes = nil
+  end
+  if closing then
+    closing.writes = nil
   end
   M.schedule_close()
 end
