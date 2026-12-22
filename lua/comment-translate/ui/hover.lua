@@ -162,6 +162,36 @@ local function release_buffer(popup)
   end
 end
 
+local function can_close(popup)
+  return owns_window(popup) and popup.winid ~= vim.api.nvim_get_current_win() and not edited(popup)
+end
+
+local function hide_window(popup)
+  if not can_close(popup) then
+    return
+  end
+  local buf = popup.bufnr
+  local policy = vim.bo[buf].bufhidden
+  if policy == 'hide' then
+    vim.api.nvim_win_close(popup.winid, false)
+    return
+  end
+
+  -- Nvim can discard edits made by BufWinLeave before nvim_win_close returns.
+  vim.bo[buf].bufhidden = 'hide'
+  local ok, err = pcall(function()
+    if can_close(popup) and vim.bo[buf].bufhidden == 'hide' then
+      vim.api.nvim_win_close(popup.winid, false)
+    end
+  end)
+  if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].bufhidden == 'hide' then
+    vim.bo[buf].bufhidden = policy
+  end
+  if not ok then
+    error(err)
+  end
+end
+
 local function close_resources(popup)
   if focused(popup) and not edited(popup) then
     local previous = vim.fn.winnr('#')
@@ -170,12 +200,7 @@ local function close_resources(popup)
     popup.restoring = false
   end
 
-  if owns_window(popup) then
-    if focused(popup) or edited(popup) then
-      return
-    end
-    vim.api.nvim_win_close(popup.winid, false)
-  end
+  hide_window(popup)
   release_buffer(popup)
 end
 

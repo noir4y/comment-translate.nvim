@@ -306,6 +306,8 @@ a manual or automatic hover to its source, translation waits for all
 
 Before closing the window, the plugin checks that it still displays the
 original, unedited hover buffer. Otherwise, it leaves the window open.
+If a |BufWinLeave| handler edits the buffer while the window closes, the
+buffer stays loaded with those edits.
 If you display the same buffer in a split or another tab, the plugin keeps
 that window and its buffer. Automatic hover and immersive translation skip
 the retained translation until you edit the text. You can still request

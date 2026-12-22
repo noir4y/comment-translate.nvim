@@ -643,6 +643,7 @@ describe('translation work across setup', function()
       vim.api.nvim_set_current_win(win)
       vim.cmd(action == 'setup across tabs' and 'tab split' or 'vsplit')
       local split = vim.api.nvim_get_current_win()
+      vim.bo[buf].bufhidden = 'wipe'
       assert.equals(buf, vim.api.nvim_win_get_buf(split))
       local left = false
       local id = vim.api.nvim_create_autocmd('WinLeave', {
@@ -669,12 +670,13 @@ describe('translation work across setup', function()
       assert.is_false(vim.api.nvim_win_is_valid(win))
       assert.equals(split, vim.api.nvim_get_current_win())
       assert.equals(buf, vim.api.nvim_win_get_buf(split))
+      assert.equals('wipe', vim.bo[buf].bufhidden)
       assert.is_true(vim.api.nvim_get_current_line() == 'popup')
       assert.is_false(hover.is_hover_buffer(buf))
       assert.equals(0, #jobs)
       hover.close()
       vim.api.nvim_win_close(split, false)
-      vim.api.nvim_buf_delete(buf, {})
+      assert.is_false(vim.api.nvim_buf_is_valid(buf))
     end)
   end
 
@@ -704,6 +706,7 @@ describe('translation work across setup', function()
       assert.equals(1, #attempts)
       assert.equals(1, #jobs)
       assert.is_false(commands.is_immersive_enabled(buf))
+      assert.is_true(hover.is_shared_result(buf))
 
       vim.cmd.CommentTranslateHover()
       assert.equals(2, #jobs)
@@ -711,6 +714,7 @@ describe('translation work across setup', function()
       assert.is_true(jobs[2].opts.writer:match('data%-urlencode = "q=(.-)"') == 'nested')
 
       vim.api.nvim_buf_set_lines(buf, 1, 2, false, { '-- changed' })
+      assert.is_false(hover.is_shared_result(buf))
       vim.api.nvim_win_set_cursor(split, { 2, 4 })
       vim.api.nvim_exec_autocmds(event, { buffer = buf })
       assert.is_true(vim.wait(1000, function()
@@ -747,6 +751,39 @@ describe('translation work across setup', function()
         assert.is_false(vim.api.nvim_buf_is_valid(buf))
       end
       assert.equals(0, #jobs)
+    end)
+  end
+
+  for _, mode in ipairs({ 'hide', 'wipe', 'delete', 'unload' }) do
+    it('retains edits made in BufWinLeave with bufhidden=' .. mode, function()
+      plugin.setup(ollama(false))
+      hover.show('popup')
+      local win, buf = hover.winid(), hover.bufnr()
+      vim.bo[buf].bufhidden = mode
+      local modified, tick
+      vim.api.nvim_create_autocmd('BufWinLeave', {
+        buffer = buf,
+        once = true,
+        callback = function()
+          vim.bo[buf].buftype = ''
+          vim.bo[buf].swapfile = false
+          vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '未保存' })
+          modified = vim.bo[buf].modified
+          tick = vim.api.nvim_buf_get_changedtick(buf)
+        end,
+      })
+      plugin.setup({})
+      flush()
+      assert.is_true(modified)
+      assert.is_false(vim.api.nvim_win_is_valid(win))
+      assert.is_true(vim.api.nvim_buf_is_loaded(buf))
+      assert.equals(mode, vim.bo[buf].bufhidden)
+      assert.is_true(vim.bo[buf].modified)
+      assert.equals(tick, vim.api.nvim_buf_get_changedtick(buf))
+      assert.is_true(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1] == '未保存')
+      assert.is_false(hover.is_hover_buffer(buf))
+      assert.equals(0, #jobs)
+      vim.api.nvim_buf_delete(buf, { force = true })
     end)
   end
 
