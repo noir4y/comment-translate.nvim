@@ -5,6 +5,7 @@ local buffer_revision = require('comment-translate.buffer_revision')
 local active
 local opening
 local hover_buffers = {}
+local shared_results = {}
 local departure
 local closing
 
@@ -53,6 +54,15 @@ function M.is_hover_buffer(bufnr)
   return hover_buffers[bufnr] ~= nil and vim.api.nvim_buf_is_valid(bufnr)
 end
 
+function M.is_shared_result(bufnr)
+  return shared_results[bufnr] == true
+end
+
+local function forget_result(_, bufnr)
+  shared_results[bufnr] = nil
+  return true
+end
+
 local function autocmd_buffer()
   local ok, buf = pcall(vim.fn.expand, '<abuf>')
   return ok and tonumber(buf) or nil
@@ -85,7 +95,12 @@ function M.on_win_leave(bufnr)
 end
 
 function M.defer_immersive(bufnr, start)
-  if opening or hover_buffers[bufnr] or (closing and not closing.restoring) then
+  if
+    opening
+    or hover_buffers[bufnr]
+    or M.is_shared_result(bufnr)
+    or (closing and not closing.restoring)
+  then
     return true
   end
   if next(hover_buffers) and M.is_hover_buffer(autocmd_buffer()) then
@@ -137,6 +152,13 @@ local function release_buffer(popup)
   end
   if #vim.fn.win_findbuf(buf) == 0 then
     vim.api.nvim_buf_delete(buf, {})
+  else
+    shared_results[buf] = true
+    vim.api.nvim_buf_attach(buf, false, {
+      on_lines = forget_result,
+      on_reload = forget_result,
+      on_detach = forget_result,
+    })
   end
 end
 

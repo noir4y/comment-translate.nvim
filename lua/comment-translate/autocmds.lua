@@ -44,6 +44,10 @@ local function is_hover_context(ui)
   return current_buf == ui.hover.bufnr()
 end
 
+local function skip_auto_hover(ui)
+  return is_hover_context(ui) or ui.hover.is_shared_result(vim.api.nvim_get_current_buf())
+end
+
 local function close_stale_hover(ui)
   if is_hover_context(ui) then
     return
@@ -92,7 +96,7 @@ function M.setup_hover(config, parser, translate, ui)
       if not config.config.hover.auto then
         return
       end
-      if is_hover_context(ui) then
+      if skip_auto_hover(ui) then
         return
       end
 
@@ -111,7 +115,7 @@ function M.setup_hover(config, parser, translate, ui)
               and config.config.hover.auto
               and hover_timers[bufnr] == timer
             then
-              if is_hover_context(ui) then
+              if skip_auto_hover(ui) then
                 return
               end
               local text, _ = parser.get_text_at_cursor()
@@ -226,7 +230,10 @@ function M.setup_immersive(commands, ui)
   vim.api.nvim_create_autocmd('BufWritePost', {
     group = immersive_group,
     callback = function()
-      if commands.is_immersive_enabled() then
+      if
+        not ui.hover.is_shared_result(vim.api.nvim_get_current_buf())
+        and commands.is_immersive_enabled()
+      then
         commands.update_immersive()
       end
     end,

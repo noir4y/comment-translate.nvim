@@ -185,6 +185,9 @@ describe('timer_cleanup', function()
           hover_state.winid = nil
         end,
         on_win_leave = function() end,
+        is_shared_result = function()
+          return false
+        end,
         bufnr = function()
           return buffer1
         end,
@@ -665,6 +668,9 @@ describe('immersive hover buffer guard', function()
         end,
         defer_immersive = function(bufnr)
           return bufnr == hover_bufnr
+        end,
+        is_shared_result = function()
+          return false
         end,
       },
       virtual_text = {

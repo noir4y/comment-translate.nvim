@@ -678,6 +678,53 @@ describe('translation work across setup', function()
     end)
   end
 
+  for _, event in ipairs({ 'CursorHold', 'CursorHoldI' }) do
+    it('excludes an unchanged result in a split from ' .. event .. ' and immersive', function()
+      plugin.setup(ollama(false))
+      translated_code()
+      vim.cmd.vsplit()
+      local split, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+      local google = {
+        hover = { enabled = true, auto = true, delay = 1 },
+        immersive = { enabled = true },
+        cache = { enabled = false },
+      }
+      plugin.setup(google)
+      flush()
+      assert.is_nil(hover.winid())
+      assert.equals(buf, vim.api.nvim_win_get_buf(split))
+      plugin.setup(google)
+      vim.api.nvim_exec_autocmds('BufEnter', { buffer = buf })
+      vim.api.nvim_exec_autocmds('BufWritePost', { buffer = buf })
+      vim.api.nvim_win_set_cursor(split, { 2, 4 })
+      vim.api.nvim_exec_autocmds(event, { buffer = buf })
+      vim.wait(60, function()
+        return #attempts > 1
+      end)
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+      assert.is_false(commands.is_immersive_enabled(buf))
+
+      vim.cmd.CommentTranslateHover()
+      assert.equals(2, #jobs)
+      assert.is_true(attempts[2] == 'nested')
+      assert.is_true(jobs[2].opts.writer:match('data%-urlencode = "q=(.-)"') == 'nested')
+
+      vim.api.nvim_buf_set_lines(buf, 1, 2, false, { '-- changed' })
+      vim.api.nvim_win_set_cursor(split, { 2, 4 })
+      vim.api.nvim_exec_autocmds(event, { buffer = buf })
+      assert.is_true(vim.wait(1000, function()
+        return #jobs == 3
+      end))
+      assert.equals(3, #attempts)
+      assert.is_true(attempts[3] == 'changed')
+      assert.is_true(jobs[3].opts.writer:match('data%-urlencode = "q=(.-)"') == 'changed')
+      plugin.setup({})
+      vim.api.nvim_win_close(split, false)
+      vim.api.nvim_buf_delete(buf, {})
+    end)
+  end
+
   for _, mode in ipairs({ 'hide', 'wipe', 'delete', 'unload' }) do
     it('releases unused hover buffers with bufhidden=' .. mode, function()
       plugin.setup(ollama(false))
