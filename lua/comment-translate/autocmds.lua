@@ -64,6 +64,14 @@ function M.setup_hover(config, parser, translate, ui)
   manual_hover_refs.translate = translate
   manual_hover_refs.ui = ui
 
+  vim.api.nvim_create_autocmd('WinLeave', {
+    group = hover_group,
+    callback = function(args)
+      ui.hover.on_win_leave(args.buf)
+      cleanup_timer(args.buf)
+    end,
+  })
+
   vim.api.nvim_create_autocmd('WinClosed', {
     group = hover_group,
     callback = function(args)
@@ -152,7 +160,7 @@ function M.setup_hover(config, parser, translate, ui)
     end,
   })
 
-  vim.api.nvim_create_autocmd({ 'BufLeave', 'WinLeave' }, {
+  vim.api.nvim_create_autocmd('BufLeave', {
     group = hover_group,
     callback = function(args)
       cleanup_timer(args.buf)

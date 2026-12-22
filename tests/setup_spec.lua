@@ -431,6 +431,79 @@ describe('translation work across setup', function()
     end)
   end
 
+  local function translated_code()
+    vim.cmd.CommentTranslateHover()
+    finish(#jobs, '```lua\n-- nested\n```')
+    local win = hover.winid()
+    vim.api.nvim_set_current_win(win)
+    vim.api.nvim_win_set_cursor(win, { 2, 4 })
+    return win
+  end
+
+  for _, path in ipairs({ 'manual', 'replacement', 'same buffer' }) do
+    it('waits for the last setup on return from a ' .. path .. ' hover', function()
+      local source = vim.api.nvim_get_current_win()
+      if path == 'same buffer' then
+        vim.cmd.vsplit()
+      end
+      local initial = ollama(path == 'manual')
+      initial.hover.enabled = path ~= 'manual'
+      plugin.setup(initial)
+      local split, shared
+      if path == 'same buffer' then
+        hover.show('popup')
+        split, shared = vim.api.nvim_get_current_win(), hover.bufnr()
+        vim.api.nvim_set_current_buf(shared)
+        local enters = 0
+        local id = vim.api.nvim_create_autocmd('BufEnter', {
+          buffer = shared,
+          callback = function()
+            enters = enters + 1
+          end,
+        })
+        vim.api.nvim_set_current_win(hover.winid())
+        vim.api.nvim_del_autocmd(id)
+        assert.equals(0, enters)
+      else
+        local first = translated_code()
+        if path == 'replacement' then
+          local second = translated_code()
+          assert.is_false(vim.api.nvim_win_is_valid(first))
+          assert.equals(second, hover.winid())
+          assert.is_true(attempts[2] == 'nested')
+        end
+      end
+      local before = #jobs
+      local function configure(event, settings)
+        vim.api.nvim_create_autocmd(event, {
+          buffer = bufnr,
+          once = true,
+          callback = function()
+            plugin.setup(settings)
+          end,
+        })
+      end
+      configure(path == 'manual' and 'BufEnter' or 'WinEnter', {
+        immersive = { enabled = true },
+        cache = { enabled = false },
+      })
+      configure('BufEnter', ollama(true))
+      vim.api.nvim_set_current_win(source)
+      flush()
+      if split then
+        assert.equals(shared, vim.api.nvim_win_get_buf(split))
+        vim.api.nvim_win_close(split, false)
+        vim.api.nvim_buf_delete(shared, {})
+      end
+      assert.equals(before + 1, #attempts)
+      assert.equals(#attempts, #jobs)
+      assert.is_true(attempts[before + 1] == '日本語')
+      assert.is_true(
+        jobs[before + 1].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil
+      )
+    end)
+  end
+
   for _, event in ipairs({ 'BufNew', 'FileType', 'WinNew', 'BufWinEnter', 'WinClosed' }) do
     it('cancels an unfinished hover when ' .. event .. ' calls setup', function()
       plugin.setup(ollama(false))

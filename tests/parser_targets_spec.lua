@@ -144,6 +144,7 @@ describe('parser target request boundary', function()
     ui = {
       hover = {
         close = function() end,
+        on_win_leave = function() end,
         show = function() end,
         bufnr = function() end,
         begin_manual_request = require('comment-translate.ui.hover').begin_manual_request,

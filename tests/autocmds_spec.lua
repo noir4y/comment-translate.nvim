@@ -184,6 +184,7 @@ describe('timer_cleanup', function()
         schedule_close = function()
           hover_state.winid = nil
         end,
+        on_win_leave = function() end,
         bufnr = function()
           return buffer1
         end,

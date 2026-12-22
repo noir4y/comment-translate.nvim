@@ -5,7 +5,7 @@ local buffer_revision = require('comment-translate.buffer_revision')
 local active
 local opening
 local hover_buffers = {}
-local focused_hover
+local departure
 local closing
 
 local manual_generation = 0
@@ -58,34 +58,54 @@ local function autocmd_buffer()
   return ok and tonumber(buf) or nil
 end
 
-function M.defer_immersive(bufnr, start)
-  local win = vim.api.nvim_get_current_win()
-  local popup = hover_buffers[bufnr]
-  if popup and popup.winid == win then
-    focused_hover = popup
+local function after_events(callback)
+  local function finish()
+    -- vim.wait() can run scheduled callbacks mid-close or before the returning BufEnter.
+    if vim.fn.state('x') ~= '' then
+      vim.defer_fn(finish, 10)
+      return
+    end
+    callback()
   end
-  if opening or popup or (closing and not closing.restoring) then
+  vim.schedule(finish)
+end
+
+function M.on_win_leave(bufnr)
+  local popup = hover_buffers[bufnr]
+  if not popup or popup == closing or popup.winid ~= vim.api.nvim_get_current_win() then
+    return
+  end
+  local move = { popup = popup }
+  departure = move
+  after_events(function()
+    if departure == move then
+      departure = nil
+    end
+  end)
+end
+
+function M.defer_immersive(bufnr, start)
+  if opening or hover_buffers[bufnr] or (closing and not closing.restoring) then
     return true
   end
   if next(hover_buffers) and M.is_hover_buffer(autocmd_buffer()) then
     return true
   end
 
-  local previous = closing or focused_hover
-  if not previous or not (closing or previous.pending) then
-    focused_hover = nil
+  local previous = closing or (departure and departure.popup)
+  if not previous then
     return false
   end
-  if previous.winid == win then
+  if previous.winid == vim.api.nvim_get_current_win() then
     return true
   end
   if not closing then
-    if not previous.destination then
-      previous.destination = vim.api.nvim_win_is_valid(previous.winid) and previous.source_bufnr
+    if not departure.destination then
+      departure.destination = vim.api.nvim_win_is_valid(previous.winid) and previous.source_bufnr
         or bufnr
     end
-    if bufnr ~= previous.destination then
-      focused_hover = nil
+    if bufnr ~= departure.destination then
+      departure = nil
       return false
     end
   end
@@ -142,8 +162,8 @@ local function dispose(popup)
   closing = popup
   local ok, err = pcall(close_resources, popup)
   closing = previous
-  if focused_hover == popup then
-    focused_hover = nil
+  if departure and departure.popup == popup then
+    departure = nil
   end
   hover_buffers[popup.bufnr] = nil
   if not ok then
@@ -164,19 +184,12 @@ local function detach()
 end
 
 local function schedule_dispose(popup)
-  popup.pending = true
   if focused(popup) then
-    focused_hover = popup
+    departure = { popup = popup }
   end
-  local function finish()
-    -- vim.wait() can run scheduled callbacks mid-close or before the returning BufEnter.
-    if vim.fn.state('x') ~= '' then
-      vim.defer_fn(finish, 10)
-      return
-    end
+  after_events(function()
     dispose(popup)
-  end
-  vim.schedule(finish)
+  end)
 end
 
 function M.schedule_close()
@@ -196,11 +209,7 @@ function M.close()
   if not popup then
     return
   end
-  if
-    focused_hover == popup
-    and popup.winid ~= vim.api.nvim_get_current_win()
-    and vim.fn.state('x') ~= ''
-  then
+  if departure and departure.popup == popup and vim.fn.state('x') ~= '' then
     schedule_dispose(popup)
   else
     dispose(popup)
@@ -249,6 +258,7 @@ local function open(popup, previous, lines, opts)
   -- The standard helper can return zero height for a very short split.
   popup_opts.width = math.max(1, popup_opts.width)
   popup_opts.height = math.max(1, popup_opts.height)
+  popup.source_bufnr = vim.api.nvim_get_current_buf()
   local hover_winid = vim.api.nvim_open_win(popup.bufnr, false, popup_opts)
   popup.winid = hover_winid
   if popup.cancelled or not owns_window(popup) then
@@ -274,7 +284,7 @@ function M.show(text, opts)
   local lines = vim.split(text, '\n')
   local previous = detach()
   local parent = opening
-  local popup = { source_bufnr = vim.api.nvim_get_current_buf() }
+  local popup = {}
   opening = popup
   local ok, err = pcall(open, popup, previous, lines, opts or {})
   opening = parent
