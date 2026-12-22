@@ -302,9 +302,10 @@ results and keeps previously cached translations.
 The plugin closes the hover after the current event. When you return from
 a hover or a split showing its result to the source buffer, automatic
 translation waits for all |WinEnter| and |BufEnter| handlers to finish.
-This includes automatic saves and returning to the original source from
-a second hover opened in that split. If those handlers call `setup()`,
-only the final configuration can start a batch there.
+This includes automatic saves, a window exposed by closing a hover, and
+returning to the original source from a second hover. If those handlers
+call `setup()`, only the final configuration can start a batch there.
+Leaving a regular window starts a separate move.
 
 Before closing the window, the plugin checks that it still displays the
 original, unedited hover buffer. Otherwise, it leaves the window open.

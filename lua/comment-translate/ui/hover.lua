@@ -81,6 +81,10 @@ function M.forget_result(bufnr)
   shared_results[bufnr] = nil
 end
 
+local function result_for(bufnr)
+  return hover_buffers[bufnr] or (M.is_shared_result(bufnr) and shared_results[bufnr])
+end
+
 local function autocmd_buffer()
   local ok, buf = pcall(vim.fn.expand, '<abuf>')
   return ok and tonumber(buf) or nil
@@ -100,8 +104,7 @@ end
 
 -- A return can start in any window showing the result, even after the
 -- floating window is gone. Its lifetime is the event sequence, not the popup.
-function M.on_leave(bufnr)
-  local popup = hover_buffers[bufnr] or (M.is_shared_result(bufnr) and shared_results[bufnr])
+local function begin_return(popup)
   if not popup or popup == closing or (departure and departure.popup == popup) then
     return
   end
@@ -115,6 +118,17 @@ function M.on_leave(bufnr)
       end
     end
   end)
+end
+
+function M.on_leave(bufnr)
+  local result = result_for(bufnr)
+  if result then
+    begin_return(result)
+  else
+    -- Leaving an ordinary window starts a new move, even in the same
+    -- event loop turn. Saving another buffer does not.
+    departure = nil
+  end
 end
 
 function M.defer_automatic(bufnr, start)
@@ -136,19 +150,12 @@ function M.defer_automatic(bufnr, start)
   end
   if not closing then
     local previous = move.popup
-    -- A save in another buffer can run in the middle of WinEnter. Checking
-    -- that buffer must never end the return to the source.
-    if not previous.sources[bufnr] then
-      if previous.winid == vim.api.nvim_get_current_win() then
-        return true
-      end
-      -- External closure can expose a window other than the original source.
-      local closed = previous.winid and not vim.api.nvim_win_is_valid(previous.winid)
-      if not closed or (move.destination and move.destination ~= bufnr) then
-        return false
-      end
+    -- External closure can expose a different window. No automatic request
+    -- (including a nested save) gets to choose or consume the return target.
+    local closed = previous.winid and not vim.api.nvim_win_is_valid(previous.winid)
+    if not closed and not previous.sources[bufnr] then
+      return previous.winid == vim.api.nvim_get_current_win()
     end
-    move.destination = bufnr
   end
   -- WinEnter and BufEnter can both configure the destination before focus settles.
   if start then
@@ -255,7 +262,7 @@ end
 
 local function schedule_dispose(popup)
   if focused(popup) then
-    M.on_leave(popup.bufnr)
+    begin_return(popup)
   end
   after_events(function()
     dispose(popup)
@@ -273,7 +280,7 @@ function M.reset()
   manual_generation = manual_generation + 1
   -- An earlier BufLeave handler can call setup() and replace our autocmds
   -- before they see the departure, including in a retained split.
-  M.on_leave(vim.api.nvim_get_current_buf())
+  begin_return(result_for(vim.api.nvim_get_current_buf()))
   M.schedule_close()
 end
 
@@ -289,7 +296,21 @@ function M.close()
   end
 end
 
+local function remember_source(popup)
+  local source = vim.api.nvim_get_current_buf()
+  local result = result_for(source)
+  if result then
+    for buf in pairs(result.sources) do
+      popup.sources[buf] = true
+    end
+  end
+  popup.sources[source] = true
+end
+
 local function open(popup, previous, lines, opts)
+  -- The request can originate in a result whose cleanup restores a
+  -- different window. Both buffers and their origins are return targets.
+  remember_source(popup)
   if previous then
     dispose(previous)
   end
@@ -332,13 +353,7 @@ local function open(popup, previous, lines, opts)
   -- The standard helper can return zero height for a very short split.
   popup_opts.width = math.max(1, popup_opts.width)
   popup_opts.height = math.max(1, popup_opts.height)
-  -- A second translation can be requested in a split holding the first.
-  -- Returning to either source is still a return from a translation.
-  local source = vim.api.nvim_get_current_buf()
-  if M.is_shared_result(source) then
-    popup.sources = vim.deepcopy(shared_results[source].sources)
-  end
-  popup.sources[source] = true
+  remember_source(popup)
   local hover_winid = vim.api.nvim_open_win(popup.bufnr, false, popup_opts)
   popup.winid = hover_winid
   if popup.cancelled or not owns_window(popup) then

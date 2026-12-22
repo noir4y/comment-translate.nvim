@@ -250,25 +250,31 @@ describe('translation work across setup', function()
     end)
   end
 
-  it('translates a normal window entered before the pending hover closes', function()
-    plugin.setup(ollama(false))
-    local target = vim.api.nvim_get_current_win()
-    other = buffer()
-    vim.api.nvim_buf_set_lines(other, 0, -1, false, { '-- another' })
-    vim.cmd.vsplit()
-    vim.api.nvim_set_current_buf(bufnr)
-    hover.show('popup')
-    vim.api.nvim_set_current_win(hover.winid())
-    plugin.setup({ immersive = { enabled = true } })
-    vim.api.nvim_set_current_win(target)
-    flush()
-    assert.equals(1, #attempts)
-    assert.equals(1, #jobs)
-    assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == 'another')
-    vim.api.nvim_win_close(target, false)
-    assert.equals(2, #jobs)
-    assert.is_true(jobs[2].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
-  end)
+  for _, immediate in ipairs({ false, true }) do
+    local timing = immediate and 'immediately' or 'after cleanup'
+    it('translates a normal window and a subsequent return ' .. timing, function()
+      plugin.setup(ollama(false))
+      local target = vim.api.nvim_get_current_win()
+      other = buffer()
+      vim.api.nvim_buf_set_lines(other, 0, -1, false, { '-- another' })
+      vim.cmd.vsplit()
+      vim.api.nvim_set_current_buf(bufnr)
+      hover.show('popup')
+      vim.api.nvim_set_current_win(hover.winid())
+      plugin.setup({ immersive = { enabled = true } })
+      vim.api.nvim_set_current_win(target)
+      if not immediate then
+        flush()
+      end
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+      assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == 'another')
+      vim.api.nvim_win_close(target, false)
+      flush()
+      assert.equals(2, #jobs)
+      assert.is_true(jobs[2].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+    end)
+  end
 
   it('turns global mode off without sending from a deferred buffer', function()
     return_from_hover()
@@ -564,6 +570,90 @@ describe('translation work across setup', function()
       assert.is_true(attempts[before + 1] == '日本語')
       assert.is_true(
         jobs[before + 1].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil
+      )
+    end)
+  end
+
+  for _, path in ipairs({ 'replacement', 'pending split', 'external close', 'close during save' }) do
+    it('retains the actual return target across another window (' .. path .. ')', function()
+      plugin.setup(ollama(false))
+      local src = vim.api.nvim_get_current_win()
+      vim.cmd.vsplit()
+      local split = vim.api.nvim_get_current_win()
+      other = buffer()
+      vim.api.nvim_buf_set_lines(other, 0, -1, false, { '-- another' })
+      vim.api.nvim_set_current_win(src)
+      local first = translated_code()
+      local replace = path == 'replacement' or path == 'pending split'
+      local shared
+      if path == 'pending split' then
+        shared = hover.bufnr()
+        vim.api.nvim_win_set_buf(split, shared)
+        vim.api.nvim_set_current_win(split)
+        vim.api.nvim_win_set_cursor(split, { 2, 4 })
+        vim.api.nvim_create_autocmd('User', {
+          pattern = 'NestedHover',
+          once = true,
+          callback = function()
+            plugin.setup(ollama(false))
+            vim.cmd.CommentTranslateHover()
+            finish(#jobs)
+          end,
+        })
+        vim.api.nvim_exec_autocmds('User', { pattern = 'NestedHover' })
+        assert.is_true(vim.wait(1000, function()
+          return not vim.api.nvim_win_is_valid(first)
+        end))
+        vim.api.nvim_set_current_win(hover.winid())
+      else
+        vim.api.nvim_set_current_win(split)
+        vim.api.nvim_set_current_win(first)
+        flush()
+        if replace then
+          translated_code()
+          assert.is_false(vim.api.nvim_win_is_valid(first))
+        end
+      end
+      local target = replace and bufnr or other
+      local before = #jobs
+      vim.api.nvim_create_autocmd('WinEnter', {
+        buffer = target,
+        once = true,
+        nested = true,
+        callback = function()
+          if path == 'close during save' then
+            local third = vim.api.nvim_create_buf(false, true)
+            vim.api.nvim_exec_autocmds('BufWritePost', { buffer = third })
+            vim.api.nvim_buf_delete(third, {})
+          end
+          plugin.setup({ immersive = { enabled = true }, cache = { enabled = false } })
+        end,
+      })
+      vim.api.nvim_create_autocmd('BufEnter', {
+        buffer = target,
+        once = true,
+        callback = function()
+          plugin.setup(ollama(true))
+        end,
+      })
+      if replace then
+        vim.api.nvim_set_current_win(src)
+      else
+        vim.api.nvim_win_close(first, false)
+      end
+      flush()
+      assert.equals(target, vim.api.nvim_get_current_buf())
+      local count = #jobs
+      plugin.setup({})
+      vim.api.nvim_win_close(split, false)
+      if shared then
+        vim.api.nvim_buf_delete(shared, {})
+      end
+      assert.equals(before + 1, count)
+      assert.equals(count, #attempts)
+      assert.is_true(attempts[count] == (replace and '日本語' or 'another'))
+      assert.is_true(
+        jobs[count].opts.writer:find('http://localhost:11434/api/chat', 1, true) ~= nil
       )
     end)
   end
