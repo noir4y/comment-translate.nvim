@@ -669,6 +669,7 @@ describe('immersive hover buffer guard', function()
         defer_automatic = function(bufnr)
           return bufnr == hover_bufnr
         end,
+        forget_result = function() end,
       },
       virtual_text = {
         clear_buf = function() end,

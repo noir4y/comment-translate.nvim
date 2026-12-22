@@ -796,6 +796,55 @@ describe('translation work across setup', function()
     end)
   end
 
+  for _, changed in ipairs({ false, true }) do
+    local name = changed and 'different' or 'unchanged'
+    it('checks the text after reloading a shared result with ' .. name .. ' contents', function()
+      plugin.setup(ollama(false))
+      translated_code()
+      vim.cmd.vsplit()
+      local buf = vim.api.nvim_get_current_buf()
+      plugin.setup(ollama(false))
+      flush()
+      local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+      vim.cmd('setlocal buftype= noswapfile bufhidden=unload')
+      vim.api.nvim_buf_set_name(buf, 'fixture://result.md')
+      vim.bo[buf].modified = false
+      vim.api.nvim_create_autocmd('BufReadCmd', {
+        buffer = buf,
+        once = true,
+        callback = function()
+          if changed then
+            lines[2] = '-- changed'
+          end
+          vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+          vim.bo[buf].filetype = 'markdown'
+          vim.bo[buf].modified = false
+        end,
+      })
+      vim.cmd.hide()
+      flush()
+      assert.is_false(vim.api.nvim_buf_is_loaded(buf))
+      plugin.setup({
+        hover = { enabled = true, auto = true, delay = 1 },
+        cache = { enabled = false },
+      })
+      vim.api.nvim_set_current_buf(buf)
+      assert.is_true(vim.deep_equal(lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false)))
+      vim.api.nvim_win_set_cursor(0, { 2, 4 })
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = buf })
+      vim.wait(changed and 1000 or 60, function()
+        return #attempts > 1
+      end)
+      plugin.setup({})
+      vim.api.nvim_buf_delete(buf, { force = true })
+      assert.equals(changed and 2 or 1, #jobs)
+      assert.equals(#jobs, #attempts)
+      if changed then
+        assert.is_true(jobs[2].opts.writer:match('data%-urlencode = "q=(.-)"') == 'changed')
+      end
+    end)
+  end
+
   for _, mode in ipairs({ 'hide', 'wipe', 'delete', 'unload' }) do
     it('releases unused hover buffers with bufhidden=' .. mode, function()
       plugin.setup(ollama(false))

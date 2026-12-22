@@ -239,6 +239,7 @@ function M.setup_immersive(commands, ui)
       -- Renaming a buffer also emits BufWipeout, including on its first save.
       vim.schedule(function()
         if not vim.api.nvim_buf_is_valid(bufnr) then
+          ui.hover.forget_result(bufnr)
           ui.virtual_text.clear_buf(bufnr)
           commands.cleanup_buffer(bufnr)
         end

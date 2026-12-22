@@ -54,37 +54,31 @@ function M.is_hover_buffer(bufnr)
   return hover_buffers[bufnr] ~= nil and vim.api.nvim_buf_is_valid(bufnr)
 end
 
-function M.is_shared_result(bufnr)
-  return shared_results[bufnr] ~= nil
+local function fingerprint(lines)
+  return vim.fn.sha256(vim.json.encode(lines))
 end
 
-local function protect_result(popup)
-  local buf, lines = popup.bufnr, popup.lines
-  if not lines or not vim.api.nvim_buf_is_loaded(buf) then
-    return
+-- A result can outlive the window and even be unloaded and read again.
+-- Keep only its fingerprint and source until the buffer is wiped.
+function M.is_shared_result(bufnr)
+  local result = shared_results[bufnr]
+  if not result or not vim.api.nvim_buf_is_valid(bufnr) then
+    return false
   end
-  -- A save, a buftype change or a no-op rewrite can mark the document as
-  -- edited without changing any part of the translation.
-  local function forget()
-    shared_results[buf] = nil
+  if not vim.api.nvim_buf_is_loaded(bufnr) then
     return true
   end
-  local function changed()
-    if
-      vim.api.nvim_buf_line_count(buf) ~= #lines
-      or not vim.deep_equal(lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
-    then
-      return forget()
-    end
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  if tick ~= result.tick then
+    result.matches = vim.api.nvim_buf_line_count(bufnr) == result.count
+      and fingerprint(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) == result.fingerprint
+    result.tick = tick
   end
-  if not changed() then
-    shared_results[buf] = { source_bufnr = popup.source_bufnr }
-    vim.api.nvim_buf_attach(buf, false, {
-      on_lines = changed,
-      on_reload = changed,
-      on_detach = forget,
-    })
-  end
+  return result.matches
+end
+
+function M.forget_result(bufnr)
+  shared_results[bufnr] = nil
 end
 
 local function autocmd_buffer()
@@ -107,7 +101,7 @@ end
 -- A return can start in any window showing the result, even after the
 -- floating window is gone. Its lifetime is the event sequence, not the popup.
 function M.on_leave(bufnr)
-  local popup = hover_buffers[bufnr] or shared_results[bufnr]
+  local popup = hover_buffers[bufnr] or (M.is_shared_result(bufnr) and shared_results[bufnr])
   if not popup or popup == closing or (departure and departure.popup == popup) then
     return
   end
@@ -182,8 +176,12 @@ local function release_buffer(popup)
   end
   if not edited(popup) and #vim.fn.win_findbuf(buf) == 0 then
     vim.api.nvim_buf_delete(buf, {})
-  else
-    protect_result(popup)
+  elseif popup.lines then
+    shared_results[buf] = {
+      source_bufnr = popup.source_bufnr,
+      count = #popup.lines,
+      fingerprint = fingerprint(popup.lines),
+    }
   end
 end
 
