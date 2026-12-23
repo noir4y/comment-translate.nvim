@@ -1,0 +1,134 @@
+describe('request comparisons', function()
+  local report = dofile('tests/replay/report.lua')
+  local blocked = { expected = false, attempts = {}, requests = {} }
+  local extra = { expected = false, attempts = { 'private' }, requests = {} }
+
+  it('matches failures by key even when totals stay equal', function()
+    local result = report({
+      base = { a = extra, b = blocked, c = extra },
+      before = { a = blocked, b = extra, c = extra },
+      candidate = { a = blocked, b = blocked, c = blocked },
+    })
+    local diff = result.comparisons.base_to_before
+    assert.same({ 'a' }, diff.resolved)
+    assert.same({ 'b' }, diff.new)
+    assert.same({ 'c' }, diff.continuing)
+    assert.same({ 'a', 'c' }, result.comparisons.base_to_candidate.resolved)
+    assert.same({ 'b', 'c' }, result.comparisons.before_to_candidate.resolved)
+    assert.equals('pass', result.status)
+  end)
+
+  it('fails an unexpected attempt without an HTTP request', function()
+    local result, summary = report({ base = { a = blocked }, candidate = { a = extra } })
+    assert.equals('fail', result.status)
+    assert.same({ 'attempt_count' }, result.cases.candidate.a.failures)
+    assert.is_truthy(summary:find('unexpected_attempt', 1, true))
+    assert.same({}, result.comparisons.base_to_candidate.review)
+  end)
+
+  it('checks every fake HTTP body independently of the translation attempts', function()
+    local good = { expected = 'ok', attempts = { 'ok' }, requests = { 'data-urlencode = "q=ok"' } }
+    local bad = vim.deepcopy(good)
+    table.insert(bad.requests, 'private')
+    local result = report({ base = { a = good }, candidate = { a = bad } })
+    assert.equals('fail', result.status)
+    assert.same({ 'http_count', 'http_body' }, result.cases.candidate.a.failures)
+    assert.same({ 'http_count' }, result.comparisons.base_to_candidate.changes.a)
+  end)
+
+  it('flags newly allowed requests even when they fix the only failure', function()
+    local result = report({
+      base = { a = { expected = 'text', attempts = { 'text' }, requests = {} } },
+      candidate = {
+        a = {
+          expected = 'text',
+          attempts = { 'text' },
+          requests = { 'data-urlencode = "q=text"' },
+        },
+      },
+    })
+    assert.equals('pass', result.status)
+    assert.same({ 'http_count' }, result.cases.base.a.failures)
+    assert.same({ 'a' }, result.comparisons.base_to_candidate.review)
+  end)
+
+  it('detects changes between two incorrect bodies without printing them', function()
+    local function wrong(value)
+      return { expected = 'private', attempts = { value }, requests = { value } }
+    end
+    local result, summary = report({
+      base = { a = wrong('private1') },
+      candidate = { a = wrong('private2') },
+    })
+    local failures = { 'attempt_body', 'http_body' }
+    assert.same(failures, result.cases.candidate.a.failures)
+    assert.same(failures, result.comparisons.base_to_candidate.changes.a)
+    assert.is_nil((vim.json.encode(result) .. summary):find('private', 1, true))
+  end)
+
+  it('rejects missing cases and empty runs', function()
+    assert.has_error(function()
+      report({ base = { a = blocked }, candidate = { b = blocked } })
+    end)
+    assert.has_error(function()
+      report({ base = {}, candidate = {} })
+    end)
+  end)
+
+  it('rejects duplicate keys and skipped fixtures', function()
+    local suites = dofile('tests/replay/suites.lua')
+    local function register(cases)
+      suites(function()
+        return {}
+      end, { test = { size = 2, cases = cases } })
+    end
+    local function matrix(second)
+      return function(check)
+        check({ id = 'first', expect = false, flows = { 'manual' } })
+        if second then
+          check({ id = second, expect = false, flows = { 'manual' } })
+        end
+      end
+    end
+    register(matrix('second'))
+    assert.has_error(function()
+      register(matrix('first'))
+    end)
+    assert.has_error(function()
+      register(matrix())
+    end)
+  end)
+
+  it('reports incomplete when the selected commit has no fixtures', function()
+    local dir = vim.fn.tempname()
+    local env = { PATH = vim.env.PATH, HOME = dir, GIT_CONFIG_NOSYSTEM = '1' }
+    local function git(...)
+      local result = vim.system({ 'git', ... }, { env = env, clear_env = true }):wait()
+      assert.equals(0, result.code)
+    end
+    git('init', '-q', dir)
+    git(
+      '-C',
+      dir,
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@localhost',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'empty'
+    )
+    local result = vim
+      .system({ 'tests/replay/compare', 'HEAD', 'HEAD', 'HEAD' }, {
+        env = { GIT_DIR = dir .. '/.git', NVIM = vim.v.progpath },
+      })
+      :wait()
+    vim.fn.delete(dir, 'rf')
+    assert.equals(2, result.code)
+    local summary = vim.json.decode(result.stdout)
+    assert.equals('incomplete', summary.status)
+    assert.equals('fixtures', summary.stage)
+  end)
+end)

@@ -158,6 +158,7 @@ Run these commands at the repository root. Translation tests use fake jobs.
 | Run quick tests | `make test` |
 | Run one spec | `make test-file FILE=tests/parser_targets_spec.lua` |
 | Run the full suite with pinned parsers | `make test-real-parsers` |
+| [Compare translation requests across revisions](tests/replay/README.md) | `tests/replay/compare HEAD main HEAD` |
 | Generate Vim help tags | `make docs` |
 
 For parser changes, start with `make test-real-parsers FILE=tests/parser_targets_spec.lua`
