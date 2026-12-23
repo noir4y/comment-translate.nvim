@@ -317,7 +317,14 @@ describe('translation work across setup', function()
     end)
   end
 
-  local function return_with_preview(same_buffer)
+  local function on_return(event, buf, callback)
+    vim.api.nvim_create_autocmd(
+      event,
+      { buffer = buf, once = true, nested = true, callback = callback }
+    )
+  end
+
+  local function return_with_preview(same_buffer, event)
     local src = vim.api.nvim_get_current_win()
     vim.cmd.vsplit()
     local preview = vim.api.nvim_get_current_win()
@@ -325,40 +332,111 @@ describe('translation work across setup', function()
     if not same_buffer then
       vim.api.nvim_set_current_buf(bufnr)
     end
+    local nested
+    if event == 'nested' then
+      vim.cmd.vsplit()
+      nested = vim.api.nvim_get_current_win()
+    end
     vim.api.nvim_set_current_win(src)
     plugin.setup(ollama(false))
     hover.show('popup')
     vim.api.nvim_set_current_win(hover.winid())
-    vim.api.nvim_create_autocmd('BufLeave', {
-      buffer = hover.bufnr(),
-      once = true,
-      callback = function()
-        plugin.setup({ immersive = { enabled = true }, hover = { enabled = false } })
-      end,
-    })
-    vim.api.nvim_create_autocmd('WinEnter', {
-      buffer = bufnr,
-      nested = true,
-      once = true,
-      callback = function()
+    local function show_preview()
+      if vim.api.nvim_get_current_win() == src then
         vim.api.nvim_win_set_buf(preview, same_buffer and bufnr or other)
-      end,
-    })
+        if event == 'update' then
+          vim.cmd.CommentTranslateUpdate()
+        elseif event == 'save' then
+          vim.api.nvim_exec_autocmds('BufWritePost', { buffer = bufnr })
+        end
+      end
+    end
+    on_return('BufLeave', hover.bufnr(), function()
+      plugin.setup({ immersive = { enabled = true }, hover = { enabled = false } })
+      if nested then
+        on_return('BufLeave', bufnr, function()
+          if vim.api.nvim_get_current_win() == preview then
+            vim.api.nvim_win_set_buf(nested, other)
+          end
+        end)
+      elseif event == 'BufEnter' then
+        on_return(event, bufnr, show_preview)
+      end
+    end)
+    if event and event ~= 'BufEnter' then
+      on_return('WinEnter', bufnr, show_preview)
+    end
     vim.api.nvim_set_current_win(src)
     flush()
     vim.api.nvim_win_close(preview, false)
+    if nested then
+      assert.equals(other, vim.api.nvim_win_get_buf(nested))
+      vim.api.nvim_win_close(nested, false)
+    end
   end
 
-  it('skips only the returning document when WinEnter updates a preview', function()
-    return_with_preview(false)
-    assert.equals(1, #attempts)
-    assert.equals(1, #jobs)
-    assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == 'preview')
-    assert.is_false(commands.is_immersive_enabled(bufnr))
+  for _, event in ipairs({ 'WinEnter', 'nested' }) do
+    it('skips only the returning document during preview updates (' .. event .. ')', function()
+      return_with_preview(false, event)
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+      assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == 'preview')
+      assert.is_false(commands.is_immersive_enabled(bufnr))
+    end)
+  end
+
+  for _, event in ipairs({ 'WinEnter', 'BufEnter', 'save' }) do
+    it('does not submit the returning document through a ' .. event .. ' preview', function()
+      return_with_preview(true, event)
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+    end)
+  end
+
+  it('skips the returning document without WinEnter notifications', function()
+    local previous = vim.o.eventignore
+    vim.o.eventignore = 'WinEnter'
+    local ok, err = pcall(return_with_preview, false)
+    vim.o.eventignore = previous
+    assert.is_true(ok, err)
+    assert.equals(0, #attempts)
+    assert.equals(0, #jobs)
   end)
 
-  it('does not submit the returning document through a second window', function()
-    return_with_preview(true)
+  it('keeps an explicit update that supersedes a preview of the same document', function()
+    return_with_preview(true, 'update')
+    assert.equals(1, #attempts)
+    assert.equals(1, #jobs)
+    assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+  end)
+
+  it('keeps a result private while FileType formats it before opening the window', function()
+    plugin.setup(ollama(false))
+    vim.api.nvim_create_autocmd('FileType', {
+      pattern = 'markdown',
+      once = true,
+      callback = function(args)
+        vim.api.nvim_buf_set_lines(args.buf, -1, -1, false, { '' })
+        plugin.setup({ immersive = { enabled = true } })
+      end,
+    })
+    hover.show('```lua\n-- nested\n```')
+    flush()
+    assert.is_not_nil(hover.winid())
+    other = hover.bufnr()
+    local float = hover.winid()
+    vim.api.nvim_set_current_win(float)
+    vim.cmd.vsplit()
+    local split = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_close(float, false)
+    flush()
+    plugin.setup({ immersive = { enabled = true } })
+    vim.cmd.CommentTranslateUpdate()
+    assert.equals(0, #jobs)
+    vim.api.nvim_buf_set_lines(other, -2, -1, false, {})
+    vim.cmd.CommentTranslateUpdate()
+    flush()
+    vim.api.nvim_win_close(split, false)
     assert.equals(0, #attempts)
     assert.equals(0, #jobs)
   end)
@@ -376,31 +454,18 @@ describe('translation work across setup', function()
     local src = vim.api.nvim_get_current_win()
     local split = share_result()
     hover.close()
-    vim.api.nvim_create_autocmd('BufLeave', {
-      buffer = other,
-      once = true,
-      callback = function()
-        plugin.setup({ hover = { enabled = true, auto = true, delay = 1 } })
-      end,
-    })
-    vim.api.nvim_create_autocmd('WinEnter', {
-      buffer = bufnr,
-      nested = true,
-      once = true,
-      callback = function()
-        vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
-        vim.wait(50, function()
-          return #jobs > 0
-        end, 1)
-      end,
-    })
-    vim.api.nvim_create_autocmd('BufEnter', {
-      buffer = bufnr,
-      once = true,
-      callback = function()
-        plugin.setup(ollama(true))
-      end,
-    })
+    on_return('BufLeave', other, function()
+      plugin.setup({ hover = { enabled = true, auto = true, delay = 1 } })
+    end)
+    on_return('WinEnter', bufnr, function()
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+      vim.wait(50, function()
+        return #jobs > 0
+      end, 1)
+    end)
+    on_return('BufEnter', bufnr, function()
+      plugin.setup(ollama(true))
+    end)
     vim.api.nvim_set_current_win(src)
     vim.api.nvim_win_close(split, false)
     assert.is_true(vim.wait(1000, function()
@@ -434,9 +499,12 @@ describe('translation work across setup', function()
       for _, job in ipairs(jobs) do
         assert.is_true(job.opts.writer:match('data%-urlencode = "q=(.-)"') == 'edited')
       end
+      finish(3)
+      assert.equals(1, marks(other))
       vim.cmd('silent undo')
       assert.is_true(vim.api.nvim_get_current_line() == '-- result')
       vim.api.nvim_exec_autocmds('BufWritePost', { buffer = other })
+      assert.equals(0, marks(other))
       vim.api.nvim_win_close(split, false)
       assert.equals(3, #attempts)
       assert.equals(3, #jobs)

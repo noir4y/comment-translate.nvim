@@ -44,7 +44,7 @@ function M.setup(user_config)
 
   autocmds.setup_hover(config, parser, translate, ui)
   ui.hover.cancel_pending()
-  autocmds.setup_immersive(commands, ui)
+  autocmds.setup_immersive(commands, ui, config.config.immersive.enabled)
 
   if config.config.immersive.enabled then
     commands.init_immersive_globally()

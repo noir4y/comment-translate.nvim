@@ -148,10 +148,20 @@ entries.
 
 Each call starts with the defaults. Omitting `translate_service` selects Google.
 If both `immersive.enabled` and `targets.comment` are true, the plugin can send
-comments in the current buffer to the new service immediately. During
-autocommands, the batch waits for the final configuration. Calling `setup()`
-while leaving a hover skips the initial batch in the document you return
-to. Use `:CommentTranslateUpdate` to refresh it. Other buffers refresh on entry.
+comments in the current buffer to the new service immediately. On ordinary
+buffer changes, a `BufEnter` handler that switches services can run after the
+plugin has already sent a request to the previous service.
+
+When you leave a hover, the plugin waits for the return autocommands to finish
+before starting an immersive batch or an automatic hover request. If the last
+`setup()` call runs in the hover's `BufLeave` handler, the plugin skips the
+initial batch in the document you return to. Use `:CommentTranslateUpdate`
+to refresh it. Other buffers refresh on entry.
+
+If a split still shows a translation after the popup closes, immersive mode
+and automatic hover skip the original result. They can translate edited text
+until you restore the original content. Manual hover remains available.
+
 `:CommentTranslateSetup` calls `setup({})`.
 
 ### Translation Targets and Parsing

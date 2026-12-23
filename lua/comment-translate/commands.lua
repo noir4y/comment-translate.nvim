@@ -1,5 +1,6 @@
 local M = {}
 
+local autocmds = require('comment-translate.autocmds')
 local buffer_revision = require('comment-translate.buffer_revision')
 local config = require('comment-translate.config')
 local parser = require('comment-translate.parser')
@@ -9,7 +10,6 @@ local ui = require('comment-translate.ui')
 local immersive_state = {}
 local immersive_global_enabled = false
 local pending_starts
-local skip_entry = false
 
 -- Autocommands on the same transition can call setup() more than once.
 -- Batch tokens still decide which requests are current when the event ends.
@@ -18,19 +18,13 @@ function M.defer_immersive()
     return
   end
   pending_starts = {}
-  local function flush()
-    if vim.fn.state('x') ~= '' then
-      vim.defer_fn(flush, 10)
-      return
-    end
+  autocmds.after_autocmds(function()
     local pending = pending_starts
     pending_starts = nil
-    skip_entry = false
     for _, start in pairs(pending) do
       start()
     end
-  end
-  vim.schedule(flush)
+  end)
 end
 
 local function normalize_bufnr(bufnr)
@@ -58,6 +52,17 @@ local function bump_token(state)
   return state.token
 end
 
+local function capture_batch(bufnr, state)
+  local token = bump_token(state)
+  local same_revision = buffer_revision.capture(bufnr)
+  return function()
+    return immersive_state[bufnr] == state
+      and token == state.token
+      and vim.api.nvim_buf_is_valid(bufnr)
+      and same_revision()
+  end
+end
+
 ---@return boolean
 function M.is_immersive_enabled(bufnr)
   return get_state(bufnr).enabled
@@ -74,9 +79,6 @@ function M.init_immersive_globally()
   local in_hover = ui.hover.is_hover_buffer(bufnr)
   if vim.fn.state('x') ~= '' then
     M.defer_immersive()
-    -- A setup in the result's BufLeave must not send the document
-    -- entered by the same operation to the new provider.
-    skip_entry = in_hover
   end
   if not in_hover then
     M.enable_immersive(bufnr)
@@ -84,12 +86,26 @@ function M.init_immersive_globally()
 end
 
 ---@param bufnr? number
-function M.enable_immersive(bufnr)
+---@param can_start? fun(): boolean
+function M.enable_immersive(bufnr, can_start)
   bufnr = normalize_bufnr(bufnr)
   local state = get_state(bufnr)
 
-  if state.enabled or skip_entry then
-    skip_entry = false
+  if state.enabled then
+    return
+  end
+
+  if can_start then
+    if not immersive_global_enabled then
+      return
+    end
+    M.defer_immersive()
+    local is_current = capture_batch(bufnr, state)
+    pending_starts[bufnr] = function()
+      if is_current() and can_start() then
+        M.enable_immersive(bufnr)
+      end
+    end
     return
   end
 
@@ -136,7 +152,7 @@ function M.toggle_auto_hover()
   if config.config.hover.auto then
     vim.notify('Auto hover enabled', vim.log.levels.INFO)
   else
-    require('comment-translate.autocmds').cleanup_all_timers()
+    autocmds.cleanup_all_timers()
     ui.hover.close()
     vim.notify('Auto hover disabled', vim.log.levels.INFO)
   end
@@ -260,7 +276,6 @@ end
 
 function M.disable_immersive_globally()
   immersive_global_enabled = false
-  skip_entry = false
   ui.virtual_text.clear_all()
 
   for _, state in pairs(immersive_state) do
@@ -285,11 +300,15 @@ end
 
 function M.update_immersive(bufnr)
   bufnr = normalize_bufnr(bufnr)
-  local state = get_state(bufnr)
+  if ui.hover.is_hover_buffer(bufnr) then
+    ui.virtual_text.clear_buf(bufnr)
+    return
+  end
 
+  local state = get_state(bufnr)
   if not state.enabled then
     -- An explicit update can start a buffer whose initial entry was skipped.
-    if not immersive_global_enabled or ui.hover.is_hover_buffer(bufnr) then
+    if not immersive_global_enabled then
       return
     end
     state.enabled = true
@@ -300,8 +319,7 @@ function M.update_immersive(bufnr)
     return
   end
 
-  local token = bump_token(state)
-  local same_revision = buffer_revision.capture(bufnr)
+  local is_current = capture_batch(bufnr, state)
   ui.virtual_text.clear_buf(bufnr)
 
   local comments = parser.get_all_comments(bufnr)
@@ -325,13 +343,6 @@ function M.update_immersive(bufnr)
   end
 
   local index = 1
-
-  local function is_current()
-    return immersive_state[bufnr] == state
-      and token == state.token
-      and vim.api.nvim_buf_is_valid(bufnr)
-      and same_revision()
-  end
 
   local function process_next()
     if not is_current() then
@@ -368,7 +379,6 @@ function M.update_immersive(bufnr)
 end
 
 function M.hover_translate_on_demand()
-  local autocmds = require('comment-translate.autocmds')
   autocmds.show_hover_on_demand()
 end
 

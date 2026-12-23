@@ -28,7 +28,9 @@ function M.begin_manual_request()
 end
 
 function M.bufnr()
-  return hover_bufnr
+  if not hover_winid or M.winid() then
+    return hover_bufnr
+  end
 end
 
 function M.winid()
@@ -44,17 +46,21 @@ function M.is_hover_window(winid)
     and vim.api.nvim_win_get_buf(winid) == hover_bufnr
 end
 
+local function result_hash(lines)
+  return vim.fn.sha256(vim.json.encode(lines))
+end
+
 function M.is_hover_buffer(bufnr)
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
     return false
   end
-  if bufnr == hover_bufnr then
+  if bufnr == hover_bufnr and M.bufnr() then
     return true
   end
   -- A user split can keep a result after the popup has been replaced.
-  local result = vim.b[bufnr].comment_translate_result
-  return result ~= nil
-    and result == vim.fn.sha256(vim.json.encode(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)))
+  local results = vim.b[bufnr].comment_translate_results
+  return results ~= nil
+    and results[result_hash(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))] == true
 end
 
 function M.cancel_pending()
@@ -100,7 +106,6 @@ function M.show(text, opts)
   hover_bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(hover_bufnr, 0, -1, false, lines)
   hover_tick = vim.api.nvim_buf_get_changedtick(hover_bufnr)
-  vim.b[hover_bufnr].comment_translate_result = vim.fn.sha256(vim.json.encode(lines))
   vim.bo[hover_bufnr].filetype = 'markdown'
   vim.bo[hover_bufnr].buftype = 'nofile'
 
@@ -127,6 +132,13 @@ function M.show(text, opts)
   popup_opts.width = math.max(1, popup_opts.width)
   popup_opts.height = math.max(1, popup_opts.height)
   hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_opts)
+
+  local results = { [result_hash(lines)] = true }
+  if vim.api.nvim_buf_get_changedtick(hover_bufnr) ~= hover_tick then
+    local formatted = vim.api.nvim_buf_get_lines(hover_bufnr, 0, -1, false)
+    results[result_hash(formatted)] = true
+  end
+  vim.b[hover_bufnr].comment_translate_results = results
 
   vim.wo[hover_winid].wrap = true
   vim.wo[hover_winid].number = false
