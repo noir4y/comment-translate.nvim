@@ -222,6 +222,9 @@ function M.setup_immersive(commands, ui, enabled)
       end
       if is_hover_buffer(ui, args.buf) then
         commands.defer_immersive()
+      elseif returning and not returning.buf and args.event == 'WinLeave' then
+        -- A nested window visit can start before the returning buffer's BufEnter.
+        returning.buf = args.buf
       end
     end,
   })
