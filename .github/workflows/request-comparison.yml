@@ -1,0 +1,65 @@
+name: Translation request comparison
+
+on:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'lua/**'
+      - 'plugin/**'
+      - 'tests/**'
+      - 'Makefile'
+      - '.github/scripts/**'
+      - '.github/workflows/request-comparison.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check summary and job outcomes
+        run: env -i HOME="$HOME" PATH="$PATH" python3 -I .github/scripts/test_request_summary.py >/dev/null 2>&1
+
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8
+        with:
+          neovim: true
+          version: v0.13.0
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.22.0'
+          package-manager-cache: false
+
+      - name: Install pinned Plenary and parsers
+        run: |
+          git init -q /tmp/plenary.nvim
+          git -C /tmp/plenary.nvim fetch -q --depth=1 https://github.com/nvim-lua/plenary.nvim 74b06c6c75e4eeb3108ec01852001636d85a932b
+          git -C /tmp/plenary.nvim checkout -q --detach FETCH_HEAD
+          env -i HOME="$HOME" PATH="$PATH" make deps >/dev/null 2>&1
+
+      - name: Report an incomplete setup
+        if: failure()
+        run: echo '## Translation request comparison incomplete. Check the failed preparation step.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare translation requests
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=0
+          env -i HOME="$HOME" PATH="$PATH" BASE_SHA="$BASE_SHA" HEAD_SHA="$HEAD_SHA" \
+            GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            python3 -I .github/scripts/request_summary.py >/dev/null 2>&1 || status=$?
+          if [ ! -s "$GITHUB_STEP_SUMMARY" ]; then
+            echo '## Translation request comparison incomplete. No summary was produced.' >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+          exit "$status"

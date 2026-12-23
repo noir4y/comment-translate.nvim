@@ -50,10 +50,12 @@ exit "$(cat status)"
         self.new = self.old.copy()
         self.revisions = dict(base=self.base, target=self.target,
                               candidate=self.head, tests=self.head)
-        self.report = dict(status="pass", config=dict(revisions=self.revisions,
-                           nvim="0.13.0", cache=False, service="google"),
-                           cases=dict(base=self.old, candidate=self.new),
-                           comparisons=dict(base_to_candidate=self.diff))
+        self.report = dict(
+            status="pass",
+            config=dict(revisions=self.revisions, nvim="0.13.0", cache=False, service="google"),
+            cases=dict(base=self.old, candidate=self.new),
+            comparisons=dict(base_to_candidate=self.diff),
+        )
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, env=self.env,
@@ -73,9 +75,9 @@ exit "$(cat status)"
         result = subprocess.run([sys.executable, "-I", str(SCRIPT)], cwd=self.root,
                                 env=self.env, capture_output=True)
         self.assertEqual(result.returncode, status)
-        self.assertFalse(bool(result.stdout or result.stderr))
+        self.assertEqual(len(result.stdout) + len(result.stderr), 0)
         summary = self.summary.read_text()
-        self.assertNotIn("private", summary)
+        self.assertFalse("private" in summary)
         if status == 2:
             self.assertIn("incomplete", summary.lower())
         return summary
@@ -91,6 +93,7 @@ exit "$(cat status)"
         self.assertFalse((self.root / "invoked").exists())
 
     def test_clean(self):
+        self.report["diagnostic"] = "private"
         summary = self.check_job(0)
         self.assertIn(self.base, summary)
         self.assertNotIn(self.target, summary)
@@ -103,9 +106,8 @@ exit "$(cat status)"
         self.diff.update(resolved=[CONTROL], review=[CONTROL],
                          changes={CONTROL: ["attempt_count", "http_count"]})
         summary = self.check_job(0)
-        self.assertIn(CONTROL, summary)
-        self.assertIn("Resolved", summary)
-        self.assertIn("Expected", summary)
+        self.assertIn(f"`{CONTROL}` | Resolved | 0 → 1 | 0 → 1", summary)
+        self.assertIn("Expected by tests", summary)
 
     def test_new_request_and_changed_body_fail(self):
         self.report["status"] = "fail"
@@ -114,16 +116,18 @@ exit "$(cat status)"
         self.diff.update(new=[EXCLUDED, CONTROL], review=[EXCLUDED],
                          changes={EXCLUDED: ["attempt_count", "http_count"], CONTROL: ["http_body"]})
         summary = self.check_job(1)
-        for label in (EXCLUDED, CONTROL, "New failures", "Newly permitted", "Body mismatches", "http_body"):
+        for label in ("New failures", "Newly permitted", "Body mismatches", "http_body"):
             self.assertIn(label, summary)
+        self.assertIn("| 2 | 0 | 0 | 0 | 1 | 1 |", summary)
+        self.assertIn(f"`{EXCLUDED}` | New | 0 → 1 | 0 → 1", summary)
+        self.assertIn(f"`{CONTROL}` | New | 1 → 1 | 1 → 1", summary)
 
     def test_continuing_failure_without_regression(self):
         self.report["status"] = "fail"
         self.old[CONTROL] = self.new[CONTROL] = outcome(1, 0, "attempt_count", "http_count")
         self.diff["continuing"] = [CONTROL]
         summary = self.check_job(0)
-        self.assertIn("Continuing", summary)
-        self.assertIn(CONTROL, summary)
+        self.assertIn(f"`{CONTROL}` | Continuing", summary)
 
     def test_continuing_failure_can_get_worse(self):
         self.report["status"] = "fail"
@@ -131,10 +135,39 @@ exit "$(cat status)"
         self.new[CONTROL] = outcome(1, 1, "http_body")
         self.diff.update(continuing=[CONTROL], review=[CONTROL],
                          changes={CONTROL: ["attempt_count", "http_count"]})
-        self.assertIn("Worsened", self.check_job(1))
+        self.assertIn(f"`{CONTROL}` | Worsened", self.check_job(1))
+
+    def test_changed_incorrect_body_is_visible_even_with_the_same_failure(self):
+        self.report["status"] = "fail"
+        self.old[CONTROL] = self.new[CONTROL] = outcome(1, 1, "http_body")
+        self.diff.update(continuing=[CONTROL], changes={CONTROL: ["http_body"]})
+        self.assertIn(f"`{CONTROL}` | Worsened", self.check_job(1))
+
+    def test_fixing_one_body_mismatch_does_not_worsen_the_other(self):
+        self.report["status"] = "fail"
+        self.old[CONTROL] = outcome(1, 1, "attempt_body", "http_body")
+        self.new[CONTROL] = outcome(1, 1, "http_body")
+        self.diff.update(continuing=[CONTROL], changes={CONTROL: ["attempt_body"]})
+        self.assertIn("No regressions", self.check_job(0))
 
     def test_invalid_json(self):
         self.check_job(2, output="private diagnostic")
+
+    def test_duplicate_json_key(self):
+        self.check_job(2, output='{"status":"fail",' + json.dumps(self.report)[1:])
+
+    def test_missing_review_entry(self):
+        self.old[CONTROL] = outcome(1, 0, "attempt_count", "http_count")
+        self.diff.update(resolved=[CONTROL], changes={CONTROL: ["attempt_count", "http_count"]})
+        self.check_job(2)
+
+    def test_count_cannot_contradict_a_pass(self):
+        self.new[EXCLUDED] = outcome(0, 1)
+        self.check_job(2)
+
+    def test_count_cannot_be_a_boolean(self):
+        self.new[EXCLUDED] = outcome(0, False)
+        self.check_job(2)
 
     def test_wrong_revision(self):
         self.revisions["base"] = self.target

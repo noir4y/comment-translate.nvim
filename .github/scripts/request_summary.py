@@ -1,0 +1,156 @@
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+CASE = re.compile(r"php_(?:attributes|boundaries)/[A-Za-z0-9_-]{1,96}/"
+                  r"(?:native|separate)/(?:CursorHoldI?|manual|command)")
+BODY = {"attempt_body", "http_body"}
+OUTCOMES = BODY | {"attempt_count", "http_count"}
+
+
+def require(condition):
+    if not condition:
+        raise ValueError()
+
+
+def unique_object(items):
+    obj = dict(items)
+    require(len(obj) == len(items))
+    return obj
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True, stderr=subprocess.DEVNULL).strip()
+
+
+def revisions():
+    target, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
+    for sha in (target, head):
+        require(re.fullmatch("[0-9a-f]{40}", sha))
+    require(git("rev-parse", "HEAD") == head)
+    require(git("rev-parse", "--is-shallow-repository") == "false")
+    base = git("merge-base", "--all", target, head)
+    require(re.fullmatch("[0-9a-f]{40}", base))
+    return dict(base=base, target=target, candidate=head, tests=head)
+
+
+def identifiers(values, allowed):
+    require(isinstance(values, list))
+    result = set(values)
+    require(len(values) == len(result) and result <= allowed)
+    return result
+
+
+def failed_cases(cases):
+    failed = set()
+    for key, cell in cases.items():
+        require(CASE.fullmatch(key))
+        for field in ("expected", "attempts", "http"):
+            require(type(cell[field]) is int and 0 <= cell[field] <= 1_000_000)
+        require(cell["expected"] in (0, 1))
+        reasons = identifiers(cell["failures"], OUTCOMES)
+        require(("attempt_count" in reasons) == (cell["attempts"] != cell["expected"]))
+        require(("http_count" in reasons) == (cell["http"] != cell["expected"]))
+        if reasons:
+            failed.add(key)
+    return failed
+
+
+def summarize(report, code, refs):
+    config = report["config"]
+    require(config["revisions"] == refs)
+    require(config["cache"] is False and config["service"] == "google")
+    require(re.fullmatch(r"0\.\d{1,3}\.\d{1,3}", config["nvim"]))
+    before, after = report["cases"]["base"], report["cases"]["candidate"]
+    require(before and before.keys() == after.keys())
+    old, current = failed_cases(before), failed_cases(after)
+    require((report["status"], code) == (("fail", 1) if current else ("pass", 0)))
+
+    diff = report["comparisons"]["base_to_candidate"]
+    new, continuing, resolved, review = (
+        identifiers(diff[name], after.keys()) for name in ("new", "continuing", "resolved", "review")
+    )
+    require(new | continuing == current and resolved | continuing == old)
+    require(len(new) + len(continuing) + len(resolved) == len(old | current))
+    changes = diff["changes"]
+    for key, outcomes in changes.items():
+        require(key in after and identifiers(outcomes, OUTCOMES))
+    for key, cell in after.items():
+        require(cell["expected"] == before[key]["expected"])
+        require((key in review) == (cell["http"] > before[key]["http"]))
+
+    worsened = set()
+    for key in continuing:
+        previous, now = before[key], after[key]
+        reasons = set(now["failures"])
+        if (reasons.difference(previous["failures"])
+                or now["attempts"] > max(previous["attempts"], now["expected"])
+                or key in review
+                or BODY.intersection(changes.get(key, []), reasons)):
+            worsened.add(key)
+    mismatches = {key for key in current if BODY.intersection(after[key]["failures"])}
+    regression = bool(new or worsened)
+    groups = [
+        ("New", new),
+        ("Worsened", worsened),
+        ("Resolved", resolved),
+        ("Continuing", continuing - worsened),
+    ]
+    lines = [
+        f"{len(after)} cases on Neovim {config['nvim']}",
+        "",
+        "| New failures | Continuing | Worsened | Resolved | Newly permitted or extra requests | Body mismatches |",
+        "|---:|---:|---:|---:|---:|---:|",
+        f"| {len(new)} | {len(continuing)} | {len(worsened)} "
+        f"| {len(resolved)} | {len(review)} | {len(mismatches)} |",
+    ]
+    if review:
+        lines += ["", "Review each increase in fake HTTP requests, including those expected by the tests."]
+    if old or current:
+        lines += ["", "| Case | Outcome | Attempts | Fake HTTP | Failures, base → head | Request review |",
+                  "|---|---|---|---|---|---|"]
+    for outcome, keys in groups:
+        for key in sorted(keys):
+            left, right = before[key], after[key]
+            request = ""
+            if key in review:
+                request = "Failure" if key in current else "Expected by tests"
+            lines.append(
+                f"| `{key}` | {outcome} | {left['attempts']} → {right['attempts']} "
+                f"| {left['http']} → {right['http']} | {', '.join(left['failures']) or 'pass'} "
+                f"→ {', '.join(right['failures']) or 'pass'} | {request} |"
+            )
+    return int(regression), "\n".join(lines)
+
+
+def main():
+    metadata = ""
+    stage = "revision history"
+    try:
+        refs = revisions()
+        metadata = (f"\n\n- Merge base `{refs['base']}`\n- PR head `{refs['candidate']}`"
+                    f"\n- Tests `{refs['tests']}`")
+        stage = "comparison result"
+        run = subprocess.run(
+            ["tests/replay/compare", refs["tests"], refs["target"], refs["candidate"]],
+            env={key: os.environ[key] for key in ("HOME", "PATH")},
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300,
+        )
+        report = json.loads(run.stdout, object_pairs_hook=unique_object)
+        status, details = summarize(report, run.returncode, refs)
+        require(len(details.encode()) < 1_000_000)
+        title = "Regressions found" if status else "No regressions"
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError,
+            AttributeError, RecursionError):
+        status, title, details = 2, "Comparison incomplete", f"Check the {stage}."
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as file:
+        print(f"## Translation requests · {title}{metadata}\n\n{details}", file=file)
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
