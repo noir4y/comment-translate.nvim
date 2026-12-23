@@ -64,7 +64,7 @@ def summarize(report, code, refs):
     config = report["config"]
     require(config["revisions"] == refs)
     require(config["cache"] is False and config["service"] == "google")
-    require(re.fullmatch(r"0\.\d{1,3}\.\d{1,3}", config["nvim"]))
+    require(re.fullmatch(r"(0\.[0-9]{1,3}\.[0-9]{1,3})(?:\+v\1)?", config["nvim"]))
     before, after = report["cases"]["base"], report["cases"]["candidate"]
     require(before and before.keys() == after.keys())
     old, current = failed_cases(before), failed_cases(after)
