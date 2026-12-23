@@ -101,6 +101,18 @@ exit "$(cat status)"
         self.assertNotIn("pre-fix", summary.lower())
         self.assertIn("No regressions", summary)
 
+    def test_official_neovim_release_build(self):
+        self.report["config"]["nvim"] = "0.13.0+v0.13.0"
+        self.assertIn("Neovim 0.13.0+v0.13.0", self.check_job(0))
+
+    def test_mismatched_release_tag(self):
+        self.report["config"]["nvim"] = "0.13.0+v0.12.0"
+        self.check_job(2)
+
+    def test_arbitrary_build_metadata(self):
+        self.report["config"]["nvim"] = "0.13.0+private"
+        self.check_job(2)
+
     def test_expected_request_resolves_a_failure(self):
         self.old[CONTROL] = outcome(1, 0, "attempt_count", "http_count")
         self.diff.update(resolved=[CONTROL], review=[CONTROL],
