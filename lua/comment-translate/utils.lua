@@ -37,7 +37,7 @@ end
 ---@param text string
 ---@return boolean
 function M.is_empty(text)
-  return text == nil or M.trim(text) == ''
+  return text == nil or text:find('%S') == nil
 end
 
 ---@param lang string

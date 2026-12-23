@@ -303,7 +303,7 @@ CursorHoldI; manual hover submits it when invoked.
 
 A successful Tree-sitter parse is authoritative: excluded targets and a buffer
 with no comments are not reclassified by regex. If parsing is unavailable or fails,
-regex fallback remains available and uses the target settings.
+regex fallback uses the target settings, with the exceptions below.
 At an end-of-line insertion position, hover can resolve the preceding comment;
 this does not extend string detection beyond its node. Quoted-node extraction
 is restricted to the classified string node, including quoted content in
@@ -329,8 +329,29 @@ string node's complete content, including inner quotes and newlines. Outer quote
 and an optional b/B prefix are removed; escape sequences remain unchanged.
 Literal fragments and strings inside an interpolation keep their existing
 nearest-node selection. Incomplete or erroneous selected string nodes are not
-extracted, and disabling targets.string suppresses extraction. Without a PHP
-parser, regex extraction remains line-based and may truncate nested quotes.
+extracted, and disabling targets.string suppresses extraction.
+
+In PHP templates, automatic and manual hover skip JavaScript identifiers,
+HTML tags and HTML attributes. In simple, complete markup, hover can submit HTML text or
+comments and JavaScript or CSS strings or comments. The target must be enabled.
+The PHP and embedded parsers must agree on the source ranges. Missing or
+partial injections, ambiguous markup and earlier PHP output can prevent
+translation. Hover never submits the surrounding PHP markup as a unit.
+
+Without a PHP parser, detection requires a file that starts with <?php and
+contains no closing tag. It recognizes comments and simple single-line
+quoted strings. It stops at unsupported quotes, escapes, PHP attributes, heredocs
+or a raw carriage return and does not resume on later lines. A failed PHP
+parse disables fallback.
+
+Immersive mode collects at most one nonempty PHP comment per starting line.
+It can now submit complete block comments even without a parser in simple
+PHP files. Text after the closing delimiter stays outside the request.
+
+With a Markdown parser, PHP fences require a continuous PHP injection that
+covers the fence content. A missing injection or failed Markdown parse
+disables fallback there. Without a Markdown parser, ordinary regex fallback
+still applies and cannot enforce PHP boundaries.
 
 Injected languages are parsed on first use. A host comment or string keeps its
 existing translation unit and target category, including strings used by

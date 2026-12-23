@@ -1,4 +1,5 @@
 local M = {}
+local php = require('comment-translate.parser.php')
 
 local config = require('comment-translate.config')
 local regex = require('comment-translate.parser.regex')
@@ -267,9 +268,19 @@ local function get_parser(bufnr)
     return nil
   end
   -- Parse all injection ranges on first use, including on Neovim 0.10.
+  local lang = parser.lang and parser:lang()
+  if lang ~= 'php' and php.language(vim.bo[bufnr].filetype) then
+    return nil, true
+  end
   local parsed, trees = pcall(parser.parse, parser, true)
   if not parsed or not trees or not trees[1] or not trees[1]:root() then
-    return nil
+    return nil, lang == 'php' or lang == 'markdown'
+  end
+  if lang == 'php' then
+    local ok_scope, whole = pcall(php.whole_host, parser, bufnr)
+    if not ok_scope or not whole then
+      return nil, true
+    end
   end
   local recovered, result, blocked = pcall(recover_python3, bufnr, parser, trees)
   -- A compatibility failure must never reactivate whole-buffer regex fallback.
@@ -608,7 +619,43 @@ local function find_target(node, row, col, bufnr, candidate)
   end
 end
 
-local function opaque_node_range(node)
+local function php_fence(content, bufnr)
+  if not content or content:type() ~= 'code_fence_content' then
+    return false
+  end
+  local parent = content:parent()
+  local info = parent and child_of_type(parent, 'info_string')
+  local lang = info and child_of_type(info, 'language')
+  return lang and php.language(vim.treesitter.get_node_text(lang, bufnr):lower())
+end
+
+-- Validate the whole host fence once per injected tree, including the
+-- bytes preceding the first opening tag. Adjacent line ranges are common.
+local function php_scope(parser, bufnr, regions)
+  local first = regions[1]
+  if not first then
+    return false
+  end
+  local row, col = first[1], first[2]
+  for _, r in ipairs(regions) do
+    if row ~= r[1] or col ~= r[2] then
+      return false
+    end
+    row, col = r[3], r[4]
+  end
+  if parser:lang() ~= 'markdown' then
+    return true
+  end
+  local tree = parser:tree_for_range({ first[1], first[2], row, col })
+  local content = tree and tree:root():named_descendant_for_range(first[1], first[2], row, col)
+  return php_fence(content, bufnr)
+    and vim.deep_equal({ content:range() }, { first[1], first[2], row, col })
+end
+
+local function opaque_node_range(node, bufnr)
+  if php_fence(node, bufnr) then
+    return
+  end
   local kind = node:type()
   if kind == 'frontmatter_js_block' then
     return { node:range() }
@@ -683,9 +730,9 @@ local function opaque_node_range(node)
   end
 end
 
-local function opaque_range(node)
+local function opaque_range(node, bufnr)
   while node do
-    local range = opaque_node_range(node)
+    local range = opaque_node_range(node, bufnr)
     if range then
       return range
     end
@@ -942,8 +989,19 @@ local function uncovered_ranges(range, coverage)
   return remaining
 end
 
-local function get_target_text(node, bufnr, injected)
+-- php_scope already proved adjacency and the exact Markdown fence.
+local function fenced_comment(parser, included, node)
+  if parser:lang() == 'markdown' and #included > 1 then
+    local first, last = included[1], included[#included]
+    return contains({ first[1], first[2], last[3], last[4] }, { node:range() })
+  end
+end
+
+local function get_target_text(node, bufnr, injected, php_comment)
   local text = vim.treesitter.get_node_text(node, bufnr)
+  if php_comment then
+    return php.comment(text)
+  end
   local slash_comment = node:type() == 'single_line_comment' or node:type() == 'js_comment'
   -- Restored comment forms need node-bounded cleaning even in the host tree.
   if
@@ -964,11 +1022,268 @@ local function get_target_text(node, bufnr, injected)
   return cleaned or (slash_comment and '' or text)
 end
 
+-- Restrict admission to the first top-level markup with a known starting context.
+-- A plain assignment can inject its own HTML heredoc. It does not emit markup.
+local function initial_markup(node, bufnr)
+  if not node:parent() then
+    return false
+  end
+  local n = node:parent():type() == 'text_interpolation' and node:parent() or node
+  if not n:parent() or n:parent():type() ~= 'program' then
+    return false
+  end
+  for sibling in n:parent():iter_children() do
+    if sibling == n then
+      return true
+    end
+    local kind = sibling:type()
+    if kind == 'expression_statement' then
+      local assignment = sibling:named_child(0)
+      local value = assignment
+        and assignment:type() == 'assignment_expression'
+        and assignment:named_child(1)
+      if not value or assignment:named_child(0):type() ~= 'variable_name' then
+        return false
+      end
+      local t = value:type()
+      if t == 'heredoc' then
+        local body = child_of_type(value, 'heredoc_body')
+        if not body then
+          return false
+        end
+        for part in body:iter_children() do
+          if part:type() ~= 'string_content' then
+            return false
+          end
+        end
+      end
+      if t ~= 'integer' and t ~= 'nowdoc' and t ~= 'heredoc' and t ~= 'string' then
+        return false
+      end
+    elseif kind == 'php_tag' then
+      if not php.valid_tag(sibling, bufnr, false) then
+        return false
+      end
+    elseif kind ~= 'comment' then
+      return false
+    end
+    if sibling:has_error() then
+      return false
+    end
+  end
+end
+
+local wrapper = {
+  p = true,
+  div = true,
+  span = true,
+  main = true,
+  body = true,
+  html = true,
+  head = true,
+  section = true,
+  a = true,
+}
+local embedded = { script_element = 'javascript', style_element = 'css' }
+
+-- Only accept complete, simple units. Attributes are context, never targets.
+local function simple_unit(node, bufnr, depth)
+  if depth > 64 then
+    return false
+  end
+  local kind = node:type()
+  local function source(n)
+    return vim.treesitter.get_node_text(n, bufnr)
+  end
+  if kind == 'text' then
+    return not source(node):find('<', 1, true)
+  end
+  if kind == 'doctype' then
+    return source(node):lower() == '<!doctype html>'
+  end
+  if kind == 'comment' then
+    return source(node):match('^<!%-%-[^<>]*%-%->$') ~= nil
+  end
+  if kind ~= 'element' and not embedded[kind] then
+    return false
+  end
+  local last = node:named_child_count() - 1
+  if last < 1 then
+    return false
+  end
+  local open = node:named_child(0)
+  local tag = child_of_type(open, 'tag_name')
+  if not tag or open:type() ~= 'start_tag' then
+    return false
+  end
+  local name = source(tag):lower()
+  local start = source(open):lower()
+  if
+    start:sub(2, -2):find('[<>]') or source(node:named_child(last)):lower() ~= '</' .. name .. '>'
+  then
+    return false
+  end
+  if embedded[kind] then
+    local body = node:named_child(1)
+    return name .. '_element' == kind
+      and start == '<' .. name .. '>'
+      and last == 2
+      and body:type() == 'raw_text'
+      and not source(body):find('<!--', 1, true)
+  end
+  if not wrapper[name] then
+    return false
+  end
+  for i = 1, last - 1 do
+    if not simple_unit(node:named_child(i), bufnr, depth + 1) then
+      return false
+    end
+  end
+  return true
+end
+
+-- Remember only the continuous prefix of complete HTML units. Recheck the
+-- PHP fragment and selected injection on every lookup, even without edits.
+local prefixes = setmetatable({}, { __mode = 'k' })
+local function valid_prefix(owner, fragment, node, bufnr)
+  local root = owner:root()
+  if node == root then
+    return false
+  end
+  local buf = bufnr == 0 and vim.api.nvim_get_current_buf() or bufnr
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  local prefix = prefixes[owner]
+  if
+    not prefix
+    or prefix.buf ~= buf
+    or prefix.tick ~= tick
+    or not vim.deep_equal(prefix.fragment, fragment)
+  then
+    prefix = { buf = buf, tick = tick, fragment = fragment, index = 0, stop = -1 }
+    prefixes[owner] = prefix
+  end
+
+  local _, _, finish = node:end_()
+  while finish > prefix.stop do
+    -- Once a unit is ambiguous, only nodes before it can still be verified.
+    if prefix.blocked then
+      return false
+    end
+    local part = root:child(prefix.index)
+    if
+      not part
+      or part:has_error()
+      or not contains(fragment, { part:range() })
+      or not simple_unit(part, buf, 1)
+    then
+      prefix.blocked = true
+      return false
+    end
+    prefix.index = prefix.index + 1
+    prefix.stop = select(3, part:end_())
+  end
+  return true
+end
+
+local function embedded_target(tree, body, pos)
+  if tree:root():has_error() then
+    return
+  end
+  local node = tree:root():named_descendant_for_range(unpack(pos))
+  while node and contains(body, { node:range() }) do
+    local kind = node:type()
+    if kind == 'template_substitution' then
+      return
+    end
+    if kind == 'template_string' and child_of_type(node, 'template_substitution') then
+      return
+    end
+    if kind == 'template_string' or kind == 'string' or kind == 'string_value' then
+      return node, 'string'
+    end
+    if comment_node_types[kind] then
+      return node, 'comment'
+    end
+    node = node:parent()
+  end
+end
+
+-- HTML may combine later fragments. Only the first can establish context.
+-- A script or style tree must cover just its own raw_text.
+local function matching_tree(cache, language, range, combined)
+  local match
+  for _, tree in pairs(language:trees()) do
+    local ranges = included_ranges(cache, language, tree)
+    if vim.deep_equal(ranges[1], range) then
+      if #ranges == 1 then
+        return tree
+      end
+      if combined then
+        if match then
+          return nil
+        end
+        match = tree
+      end
+    end
+  end
+  return match
+end
+
+local function php_target(host, markup, cache, bufnr, position)
+  local html = host:children().html
+  local fragment = { markup:range() }
+  if not html or not contains(fragment, position) or not initial_markup(markup, bufnr) then
+    return
+  end
+  local owner = matching_tree(cache, html, fragment, true)
+  if not owner then
+    return
+  end
+  local node = owner:root():named_descendant_for_range(unpack(position))
+  if not node or not valid_prefix(owner, fragment, node, bufnr) then
+    return
+  end
+  if node:type() == 'text' or node:type() == 'comment' then
+    local parent = node:parent():type()
+    if parent ~= 'document' and parent ~= 'element' then
+      return
+    end
+    return node, node:type() == 'text' and 'string' or 'comment'
+  end
+  if node:type() ~= 'raw_text' then
+    return
+  end
+  local lang = embedded[node:parent():type()]
+  local child = lang and html:children()[lang]
+  if not child then
+    return
+  end
+  local body = { node:range() }
+  local tree = matching_tree(cache, child, body, false)
+  if tree then
+    return embedded_target(tree, body, position)
+  end
+end
+
+local function extract_php_markup(node, kind, bufnr)
+  local raw = vim.treesitter.get_node_text(node, bufnr)
+  if kind == 'comment' then
+    return php.comment(raw), 'bounded_comment', true
+  end
+  if node:type() == 'text' then
+    return raw, 'string', true
+  end
+  return php.quoted(raw, node:type() == 'string'), 'bounded_string', true
+end
+
 ---@param bufnr number
 ---@param row number
 ---@param col number
 ---@return string?, string?, boolean handled, table? fallback_range
 function M.get_text_at_position(bufnr, row, col)
+  if not config.config.targets.comment and not config.config.targets.string then
+    return nil, nil, true
+  end
   local parser, blocked = get_parser(bufnr)
   if blocked == true or (blocked and row >= blocked) then
     return nil, nil, true
@@ -1020,11 +1335,60 @@ function M.get_text_at_position(bufnr, row, col)
           tree, node, target, category =
             previous_tree, previous_node, previous_target, previous_category
         end
-      elseif not previous_target and opaque_range(previous_node) then
+      elseif
+        previous_target
+        and previous_target:type() == 'text'
+        and language_tree == parser
+        and parser.lang
+        and parser:lang() == 'php'
+      then
+        -- An explicit EOF can exclude the insertion point. Recover the
+        -- container only; the markup resolver still requires an ending comment.
+        tree, node, target = previous_tree, previous_node, previous_target
+      elseif not previous_target and opaque_range(previous_node, bufnr) then
         tree, node = previous_tree, previous_node
       end
     end
     local included = effective_ranges(range_cache, language_tree, tree, parent_ranges)
+    local is_php = language_tree.lang and language_tree:lang() == 'php'
+    if is_php then
+      if not target or blocked then
+        return nil, nil, true
+      end
+      local injected = language_tree ~= parser
+      if injected and not php_scope(parser, bufnr, included) then
+        return nil, nil, true
+      end
+      if target:type() ~= 'text' then
+        if not php.ownership(tree, bufnr)(target) then
+          return nil, nil, true
+        end
+      elseif injected then
+        if
+          parser:lang() ~= 'markdown'
+          or not initial_markup(target, bufnr)
+          or not vim.treesitter.get_node_text(target, bufnr):match('^[^<>\n\r]+\r?\n?$')
+        then
+          return nil, nil, true
+        end
+      else
+        local picked, kind = php_target(language_tree, target, range_cache, bufnr, range)
+        if not picked and previous_range then
+          local prev, previous_kind =
+            php_target(language_tree, target, range_cache, bufnr, previous_range)
+          if previous_kind == 'comment' then
+            local er, ec = prev:end_()
+            if er == row and ec == col then
+              picked, kind = prev, previous_kind
+            end
+          end
+        end
+        if not picked or not config.config.targets[kind] then
+          return nil, nil, true
+        end
+        return extract_php_markup(picked, kind, bufnr)
+      end
+    end
     if target then
       if blocked and not safe_prefix_target(target, blocked, included) then
         return nil, nil, true
@@ -1033,7 +1397,9 @@ function M.get_text_at_position(bufnr, row, col)
         return nil, nil, true
       end
       if language_tree ~= parser or (#included > 0 and target_range) then
-        local contained = false
+        local contained = is_php
+          and category == 'comment'
+          and fenced_comment(parser, included, target)
         for _, region in ipairs(included) do
           local proof = path_candidate and target == path_candidate.command and path_candidate.proof
             or target_range
@@ -1060,6 +1426,9 @@ function M.get_text_at_position(bufnr, row, col)
         end
         local text = regex.get_string_at_position(bufnr, row, col, { target:range() })
         return text, 'string', true
+      end
+      if is_php and category == 'comment' then
+        return get_target_text(target, bufnr, false, true), 'bounded_comment', true
       end
       return get_target_text(target, bufnr, language_tree ~= parser),
         language_tree == parser and node:type() or category,
@@ -1097,7 +1466,7 @@ function M.get_text_at_position(bufnr, row, col)
       end
     end
 
-    local fallback_range = opaque_range(node)
+    local fallback_range = opaque_range(node, bufnr)
     if not fallback_range then
       return nil, nil, true
     end
@@ -1126,7 +1495,7 @@ function M.get_text_at_position(bufnr, row, col)
 end
 
 ---@param bufnr number
----@return table<number, string>, boolean handled, table fallback_ranges
+---@return table<number, string>, boolean handled, table fallback_ranges, table? php_comments
 function M.get_all_comments(bufnr)
   if not config.config.targets.comment then
     return {}, true, {}
@@ -1140,7 +1509,7 @@ function M.get_all_comments(bufnr)
   end
 
   local comments, opaque, coverage, range_cache, dockerfile_cache = {}, {}, {}, {}, {}
-  local ancestors = {}
+  local ancestors, php_comments = {}, {}
   local function inside_host_target(node)
     local row, col = node:start()
     local point = { row, col, row, col + 1 }
@@ -1178,6 +1547,10 @@ function M.get_all_comments(bufnr)
     local index = region_index(language_ranges)
     for owner, tree in ipairs(trees) do
       local included = language_ranges[owner]
+      local is_php = language_tree.lang and language_tree:lang() == 'php'
+      local owned = is_php
+        and (language_tree == parser or php_scope(parser, bufnr, included))
+        and php.ownership(tree, bufnr)
       local function candidates(range)
         if #included <= 1 then
           return included
@@ -1205,6 +1578,9 @@ function M.get_all_comments(bufnr)
           return
         end
         if comment_node_types[node:type()] then
+          if is_php and (not owned or not owned(node)) then
+            return
+          end
           if blocked and not safe_prefix_target(node, blocked, included) then
             return
           end
@@ -1217,7 +1593,7 @@ function M.get_all_comments(bufnr)
             return
           end
           if #ancestors > 0 then
-            local contained = false
+            local contained = is_php and fenced_comment(parser, included, node)
             local node_range = { node:range() }
             for _, range in ipairs(candidates(node_range)) do
               contained = contained or contains(range, node_range)
@@ -1228,14 +1604,15 @@ function M.get_all_comments(bufnr)
               return
             end
           end
-          local text = get_target_text(node, bufnr, #ancestors > 0)
+          local text = get_target_text(node, bufnr, #ancestors > 0, is_php)
           if text and text ~= '' then
             comments[node:start()] = text
+            php_comments[node:start()] = is_php
           end
           return
         end
 
-        local range = opaque_node_range(node)
+        local range = opaque_node_range(node, bufnr)
         if range and not blocked and not inside_host_target(node) then
           local ranges = #ancestors > 0 and intersect(range, candidates(range)) or { range }
           for _, clipped in ipairs(ranges) do
@@ -1267,7 +1644,7 @@ function M.get_all_comments(bufnr)
   for _, region in ipairs(opaque) do
     vim.list_extend(fallback_ranges, uncovered_ranges(region.range, coverage[region.language_tree]))
   end
-  return comments, true, fallback_ranges
+  return comments, true, fallback_ranges, php_comments
 end
 
 return M

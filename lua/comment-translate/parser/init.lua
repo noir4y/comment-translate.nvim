@@ -1,4 +1,5 @@
 local M = {}
+local php = require('comment-translate.parser.php')
 local treesitter = require('comment-translate.parser.treesitter')
 local regex = require('comment-translate.parser.regex')
 local utils = require('comment-translate.utils')
@@ -74,6 +75,12 @@ function M.get_text_at_cursor(bufnr)
 
   local text, node_type, handled, fallback_range = treesitter.get_text_at_position(bufnr, row, col)
   if text then
+    if node_type == 'bounded_string' then
+      return text, 'string'
+    end
+    if node_type == 'bounded_comment' then
+      return text, 'comment'
+    end
     local cleaned = normalize_text(text, node_type, bufnr)
     if utils.is_empty(cleaned) then
       return nil, node_type
@@ -84,6 +91,9 @@ function M.get_text_at_cursor(bufnr)
     return nil, node_type
   end
 
+  if not fallback_range and php.language(vim.bo[bufnr].filetype) then
+    return php.at_position(bufnr, row, col)
+  end
   local comment = regex.get_comment_at_line(bufnr, row, col, fallback_range)
   if comment then
     local cleaned = normalize_text(clean_comment_text(comment, bufnr), 'comment')
@@ -110,8 +120,11 @@ end
 function M.get_all_comments(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
 
-  local comments, handled, fallback_ranges = treesitter.get_all_comments(bufnr)
+  local comments, handled, fallback_ranges, bounded = treesitter.get_all_comments(bufnr)
   if not handled then
+    if php.language(vim.bo[bufnr].filetype) then
+      return php.comments(bufnr)
+    end
     comments = regex.get_all_comments(bufnr)
   else
     for _, range in ipairs(fallback_ranges) do
@@ -125,7 +138,7 @@ function M.get_all_comments(bufnr)
 
   local cleaned = {}
   for line, text in pairs(comments) do
-    local normalized = clean_comment_text(text, bufnr)
+    local normalized = bounded and bounded[line] and text or clean_comment_text(text, bufnr)
     if not utils.is_empty(normalized) then
       cleaned[line] = normalized
     end
