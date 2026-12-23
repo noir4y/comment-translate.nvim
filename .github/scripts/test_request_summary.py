@@ -1,0 +1,167 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().with_name("request_summary.py")
+EXCLUDED = "php_boundaries/implicit-close-blocked/native/manual"
+CONTROL = "php_boundaries/implicit-close-preceding/separate/CursorHold"
+
+
+def outcome(expected, count, *failures):
+    return dict(expected=expected, attempts=count, http=count, failures=failures)
+
+
+class RequestSummary(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.summary = self.root / "summary"
+        self.env = {"PATH": os.environ["PATH"], "HOME": directory.name}
+        self.git("init", "-q")
+        self.base = self.commit("common ancestor")
+        self.target = self.commit("target moved")
+        self.git("checkout", "-q", "--detach", self.base)
+        self.head = self.commit("PR head")
+        self.env.update(BASE_SHA=self.target, HEAD_SHA=self.head,
+                        GITHUB_STEP_SUMMARY=str(self.summary))
+        runner = self.root / "tests/replay/compare"
+        runner.parent.mkdir(parents=True)
+        runner.write_text("""#!/bin/sh
+set -eu
+test -z "${GITHUB_STEP_SUMMARY-}${SECRET-}"
+test "$*" = "$(cat expected)"
+test ! -f invoked
+touch invoked
+echo 'private diagnostic' >&2
+cat report.json
+exit "$(cat status)"
+""")
+        runner.chmod(0o700)
+        (self.root / "expected").write_text(f"{self.head} {self.target} {self.head}")
+        self.env["SECRET"] = "private"
+        self.diff = dict(new=[], continuing=[], resolved=[], review=[], changes={})
+        self.old = {EXCLUDED: outcome(0, 0), CONTROL: outcome(1, 1)}
+        self.new = self.old.copy()
+        self.revisions = dict(base=self.base, target=self.target,
+                              candidate=self.head, tests=self.head)
+        self.report = dict(status="pass", config=dict(revisions=self.revisions,
+                           nvim="0.13.0", cache=False, service="google"),
+                           cases=dict(base=self.old, candidate=self.new),
+                           comparisons=dict(base_to_candidate=self.diff))
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, env=self.env,
+                                       stderr=subprocess.DEVNULL, text=True).strip()
+
+    def commit(self, message):
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def check_job(self, status, *, output=None, code=None):
+        if code is None:
+            code = {"pass": 0, "fail": 1, "incomplete": 2}[self.report["status"]]
+        (self.root / "status").write_text(str(code))
+        (self.root / "report.json").write_text(
+            json.dumps(self.report) if output is None else output)
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT)], cwd=self.root,
+                                env=self.env, capture_output=True)
+        self.assertEqual(result.returncode, status)
+        self.assertFalse(bool(result.stdout or result.stderr))
+        summary = self.summary.read_text()
+        self.assertNotIn("private", summary)
+        if status == 2:
+            self.assertIn("incomplete", summary.lower())
+        return summary
+
+    def test_unavailable_history(self):
+        self.env["BASE_SHA"] = "0" * 40
+        self.check_job(2)
+        self.assertFalse((self.root / "invoked").exists())
+
+    def test_checkout_must_be_the_event_head(self):
+        self.env["GITHUB_SHA"] = self.commit("synthetic checkout")
+        self.check_job(2)
+        self.assertFalse((self.root / "invoked").exists())
+
+    def test_clean(self):
+        summary = self.check_job(0)
+        self.assertIn(self.base, summary)
+        self.assertNotIn(self.target, summary)
+        self.assertEqual(summary.count(self.head), 2)
+        self.assertNotIn("pre-fix", summary.lower())
+        self.assertIn("No regressions", summary)
+
+    def test_expected_request_resolves_a_failure(self):
+        self.old[CONTROL] = outcome(1, 0, "attempt_count", "http_count")
+        self.diff.update(resolved=[CONTROL], review=[CONTROL],
+                         changes={CONTROL: ["attempt_count", "http_count"]})
+        summary = self.check_job(0)
+        self.assertIn(CONTROL, summary)
+        self.assertIn("Resolved", summary)
+        self.assertIn("Expected", summary)
+
+    def test_new_request_and_changed_body_fail(self):
+        self.report["status"] = "fail"
+        self.new[EXCLUDED] = outcome(0, 1, "attempt_count", "http_count")
+        self.new[CONTROL] = outcome(1, 1, "http_body")
+        self.diff.update(new=[EXCLUDED, CONTROL], review=[EXCLUDED],
+                         changes={EXCLUDED: ["attempt_count", "http_count"], CONTROL: ["http_body"]})
+        summary = self.check_job(1)
+        for label in (EXCLUDED, CONTROL, "New failures", "Newly permitted", "Body mismatches", "http_body"):
+            self.assertIn(label, summary)
+
+    def test_continuing_failure_without_regression(self):
+        self.report["status"] = "fail"
+        self.old[CONTROL] = self.new[CONTROL] = outcome(1, 0, "attempt_count", "http_count")
+        self.diff["continuing"] = [CONTROL]
+        summary = self.check_job(0)
+        self.assertIn("Continuing", summary)
+        self.assertIn(CONTROL, summary)
+
+    def test_continuing_failure_can_get_worse(self):
+        self.report["status"] = "fail"
+        self.old[CONTROL] = outcome(1, 0, "attempt_count", "http_count")
+        self.new[CONTROL] = outcome(1, 1, "http_body")
+        self.diff.update(continuing=[CONTROL], review=[CONTROL],
+                         changes={CONTROL: ["attempt_count", "http_count"]})
+        self.assertIn("Worsened", self.check_job(1))
+
+    def test_invalid_json(self):
+        self.check_job(2, output="private diagnostic")
+
+    def test_wrong_revision(self):
+        self.revisions["base"] = self.target
+        self.check_job(2)
+
+    def test_incomplete(self):
+        self.report["status"] = "incomplete"
+        self.check_job(2)
+
+    def test_exit_disagrees_with_result(self):
+        self.check_job(2, code=1)
+
+    def test_missing_case(self):
+        del self.new[CONTROL]
+        self.check_job(2)
+
+    def test_unsafe_identifier(self):
+        key = "php_boundaries/private\n# heading/native/manual"
+        self.old[key] = self.new[key] = outcome(0, 0)
+        self.check_job(2)
+
+    def test_unsafe_failure(self):
+        self.new[CONTROL] = outcome(1, 1, "private")
+        self.diff["new"] = [CONTROL]
+        self.report["status"] = "fail"
+        self.check_job(2)
+
+
+if __name__ == "__main__":
+    unittest.main()
