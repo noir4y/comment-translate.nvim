@@ -92,6 +92,9 @@ If you already manage parsers through `nvim-treesitter`, you can keep doing so.
 Hover popups are positioned near the displayed cursor, including after scrolling.
 They may overlap neighboring splits when space is limited.
 
+The plugin can close a popup formatted by a Markdown `FileType` handler.
+If you edit the popup after it opens, the plugin leaves it open.
+
 ```lua
 vim.keymap.set('n', '<leader>th', '<cmd>CommentTranslateHover<CR>', { silent = true })
 ```
@@ -152,11 +155,16 @@ comments in the current buffer to the new service immediately. On ordinary
 buffer changes, a `BufEnter` handler that switches services can run after the
 plugin has already sent a request to the previous service.
 
-When you leave a hover, the plugin waits for the return autocommands to finish
-before starting an immersive batch or an automatic hover request. If the last
-`setup()` call runs in the hover's `BufLeave` handler, the plugin skips the
-initial batch in the document you return to. Use `:CommentTranslateUpdate`
-to refresh it. Other buffers refresh on entry.
+Once the plugin detects that you are leaving a hover, it waits for the return
+autocommands to finish before starting an immersive batch or an automatic
+hover request. An earlier `BufLeave` handler that saves files can still
+trigger a request to the current service before a later handler switches it.
+
+If the last `setup()` call runs in the hover's `BufLeave` handler, the plugin
+skips the initial batch in the document you return to. This also applies if
+`WinEnter` briefly shows another buffer in the same window and switches back.
+Other buffers can still refresh on entry. Use `:CommentTranslateUpdate` to
+refresh the returning document.
 
 If a split still shows a translation after the popup closes, immersive mode
 and automatic hover skip the original result. They can translate edited text

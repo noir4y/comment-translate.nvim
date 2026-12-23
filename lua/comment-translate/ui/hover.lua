@@ -105,8 +105,9 @@ function M.show(text, opts)
 
   hover_bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(hover_bufnr, 0, -1, false, lines)
-  hover_tick = vim.api.nvim_buf_get_changedtick(hover_bufnr)
+  local original_tick = vim.api.nvim_buf_get_changedtick(hover_bufnr)
   vim.bo[hover_bufnr].filetype = 'markdown'
+  hover_tick = vim.api.nvim_buf_get_changedtick(hover_bufnr)
   vim.bo[hover_bufnr].buftype = 'nofile'
 
   local max_width = math.floor(vim.o.columns * 0.8)
@@ -134,7 +135,7 @@ function M.show(text, opts)
   hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_opts)
 
   local results = { [result_hash(lines)] = true }
-  if vim.api.nvim_buf_get_changedtick(hover_bufnr) ~= hover_tick then
+  if vim.api.nvim_buf_get_changedtick(hover_bufnr) ~= original_tick then
     local formatted = vim.api.nvim_buf_get_lines(hover_bufnr, 0, -1, false)
     results[result_hash(formatted)] = true
   end

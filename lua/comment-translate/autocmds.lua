@@ -208,7 +208,7 @@ function M.setup_immersive(commands, ui, enabled)
     and vim.fn.state('x') ~= ''
     and is_hover_buffer(ui, vim.api.nvim_get_current_buf())
   then
-    returning = { switching = {} }
+    returning = { first_left = {} }
     M.after_autocmds(function()
       returning = nil
     end)
@@ -218,7 +218,8 @@ function M.setup_immersive(commands, ui, enabled)
     group = immersive_group,
     callback = function(args)
       if returning and not returning.buf and args.event == 'BufLeave' then
-        returning.switching[vim.api.nvim_get_current_win()] = true
+        local winid = vim.api.nvim_get_current_win()
+        returning.first_left[winid] = returning.first_left[winid] or args.buf
       end
       if is_hover_buffer(ui, args.buf) then
         commands.defer_immersive()
@@ -238,9 +239,17 @@ function M.setup_immersive(commands, ui, enabled)
       end
       local transition = returning
       if transition and not transition.buf then
-        if transition.switching[vim.api.nvim_get_current_win()] then
+        local winid = vim.api.nvim_get_current_win()
+        local original = transition.first_left[winid]
+        if original then
           commands.enable_immersive(bufnr, function()
-            return transition.buf ~= bufnr
+            if transition.buf then
+              return transition.buf ~= bufnr
+            end
+            -- A same-window preview can switch back without firing WinLeave.
+            return vim.api.nvim_get_current_win() == winid
+              and vim.api.nvim_get_current_buf() == original
+              and bufnr ~= original
           end)
           return
         end
