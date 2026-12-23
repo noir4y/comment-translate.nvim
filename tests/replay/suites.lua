@@ -1,4 +1,3 @@
-local suites = { php_attributes = 108, php_boundaries = 280 }
 local flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command' }
 
 local function id(value)
@@ -6,11 +5,11 @@ local function id(value)
   return (value:gsub(' ', '-'))
 end
 
-return function(run)
+return function(run, suites)
   local cells = {}
-  for suite, size in pairs(suites) do
+  for suite, fixture in pairs(suites) do
     local count = 0
-    dofile('tests/replay/' .. suite .. '.lua')(function(case)
+    fixture.cases(function(case)
       for _, profile in ipairs(case.profiles or { 'native' }) do
         for _, flow in ipairs(case.flows or flows) do
           local key = table.concat({ id(suite), id(case.id), id(profile), id(flow) }, '/')
@@ -27,7 +26,7 @@ return function(run)
         end
       end
     end)
-    assert(count == size)
+    assert(count > 0 and count == fixture.size)
   end
   return cells
 end
