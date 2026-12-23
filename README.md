@@ -176,6 +176,29 @@ exclude personal parser installations. If setup rejects stale files, set
 Use `NVIM=/path/to/nvim` to choose a test executable. For quick tests, set
 `COMMENT_TRANSLATE_TEST_RTP` to a runtime directory with parsers and queries.
 
+### Replay the PHP hover regression
+
+Run `make test-php-hover-replay` to reproduce the failure in
+[issue #38](https://github.com/noir4y/comment-translate.nvim/issues/38).
+When HTML implicitly closed a tag that PHP helped generate, hover could
+send text from a string even with string translation disabled.
+
+If either commit is missing, run `git fetch origin refs/pull/32/head` first.
+The replay loads each revision in a temporary directory. Both runs use the
+same local tests and pinned parsers. The regular suite needs no Git history.
+
+The table applies to both `native` and `separate` HTML injections for each
+hover entry point (`CursorHold`, `CursorHoldI`, `manual`, and `command`).
+
+| Case ID | `81e62fb` (faulty) | `c91bcf0` (corrected) |
+| --- | --- | --- |
+| `implicit close blocked` | Unexpected translation attempt detected | 0 attempts, 0 fake requests |
+| `implicit close preceding` | 1 attempt, 1 fake request, exact match | 1 attempt, 1 fake request, exact match |
+
+The replay compares both bodies with the expected comment in memory.
+It fails if it misses the bug, the comment fails either check, or a case
+cannot run.
+
 ## License
 
 [MIT](LICENSE)

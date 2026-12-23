@@ -1,4 +1,4 @@
-.PHONY: deps test-real-parsers test test-file clean fmt fmt-check lint health docs
+.PHONY: deps test-real-parsers test-php-hover-replay test test-file clean fmt fmt-check lint health docs
 
 # Test runner
 PLENARY_DIR ?= /tmp/plenary.nvim
@@ -12,13 +12,20 @@ deps: $(PLENARY_DIR)
 		XDG_CONFIG_HOME="$(abspath $(TEST_DEPS_DIR))/config" XDG_STATE_HOME="$(abspath $(TEST_DEPS_DIR))/state" \
 		$(NVIM) --headless --noplugin -i NONE -u NONE -l tests/setup_parsers.lua
 
+STRICT_PARSERS = COMMENT_TRANSLATE_TEST_RTP="$(abspath $(TEST_DEPS_DIR))/runtime" \
+	COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS=1 \
+	XDG_STATE_HOME="$(abspath $(TEST_DEPS_DIR))/state"
+
 # FILE is optional; without it, run the entire suite in strict mode.
 test-real-parsers: deps
 	@$(NVIM) --version
-	COMMENT_TRANSLATE_TEST_RTP="$(abspath $(TEST_DEPS_DIR))/runtime" \
-		COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS=1 \
-		XDG_STATE_HOME="$(abspath $(TEST_DEPS_DIR))/state" \
-		$(MAKE) $(if $(FILE),test-file,test) PLENARY_DIR="$(PLENARY_DIR)"
+	$(STRICT_PARSERS) $(MAKE) $(if $(FILE),test-file,test) PLENARY_DIR="$(PLENARY_DIR)"
+
+test-php-hover-replay: deps
+	@for mode in faulty corrected; do \
+		$(STRICT_PARSERS) COMMENT_TRANSLATE_REPLAY=$$mode \
+			$(MAKE) test-file FILE=tests/php_hover_replay.lua PLENARY_DIR="$(PLENARY_DIR)" || exit 1; \
+	done
 
 # Clone plenary if not exists
 $(PLENARY_DIR):
