@@ -177,6 +177,22 @@ exclude personal parser installations. If setup rejects stale files, set
 Use `NVIM=/path/to/nvim` to choose a test executable. For quick tests, set
 `COMMENT_TRANSLATE_TEST_RTP` to a runtime directory with parsers and queries.
 
+### Request comparison in pull requests
+
+For changes to plugin code, tests, the Makefile, or the comparison workflow,
+[CI](.github/workflows/request-comparison.yml) runs `tests/replay/compare`
+once alongside the strict matrix. It uses the PR head's fixtures for both
+the merge base and the head. CI does not infer a pre-fix commit.
+
+New failures, worsening cases, and incomplete results fail the job.
+A continuing failure only blocks the check if it gains a failure reason,
+makes extra attempts or requests, or changes an incorrect body to another
+incorrect body. Review each increase in fake HTTP requests, even when the
+head matches the expected result.
+
+Run `python3 -I .github/scripts/test_request_summary.py` to check the job
+summary and exit codes locally.
+
 ### Replay the PHP hover regression
 
 Run `make test-php-hover-replay` to reproduce the failure in
