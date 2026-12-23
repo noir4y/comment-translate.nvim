@@ -1,0 +1,267 @@
+local M = {}
+local config = require('comment-translate.config')
+
+-- Match the source bytes, not just the grammar token. A line boundary is
+-- LF or EOF. PHP does not accept VT or FF after the long opening tag.
+local function long_open(line, col)
+  local after = col + 5
+  return line:sub(col + 1, after):lower() == '<?php'
+    and (#line == after or line:sub(after + 1, after + 1):match('[ \t\r]') ~= nil)
+end
+
+function M.valid_tag(mark, bufnr, echo)
+  local row, col = mark:start()
+  local last, stop = mark:end_()
+  if row ~= last then
+    return false
+  end
+  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1] or ''
+  return (stop == col + 5 and long_open(line, col))
+    or (echo and stop == col + 3 and line:sub(col + 1, stop) == '<?=')
+end
+
+-- No PHP parser: accept only a known prefix of pure PHP. Never restart on
+-- the next line after an unsupported construct. Store byte ranges, not text.
+local function simple_ranges(bufnr)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  if not long_open(lines[1] or '', 0) then
+    return {}
+  end
+  for _, line in ipairs(lines) do
+    if line:find('?>', 1, true) then
+      return {}
+    end
+  end
+  local spans, close, sr, sc = {}
+  for i, line in ipairs(lines) do
+    local row, p = i - 1, i == 1 and 6 or 1
+    local cr = line:find('\r', 1, true)
+    if cr then
+      line = line:sub(1, cr - 1)
+    end
+    while p <= #line do
+      if not close then
+        local start = line:find('[\'"`/#<_]', p)
+        if not start then
+          break
+        end
+        local c, pair = line:sub(start, start), line:sub(start, start + 1)
+        sr, sc = row, start - 1
+        if c == "'" or c == '"' then
+          close, p = c, start + 1
+        elseif pair == '/*' then
+          close, p = '*/', start + 2
+        elseif pair == '//' or (c == '#' and pair ~= '#[') then
+          close, p = '', #line + 1
+        elseif
+          c == '/'
+          or (c == '<' and line:sub(start, start + 2) ~= '<<<')
+          or (c == '_' and line:sub(start, start + 14):lower() ~= '__halt_compiler')
+        then
+          p = start + 1
+        else
+          return spans
+        end
+      end
+      if close then
+        local stop = line:find(close, p, true)
+        -- Escapes and interpolation can change where the next quote belongs.
+        if #close == 1 and line:sub(p, stop and stop - 1 or -1):find('[\\{[]') then
+          return spans
+        end
+        if not stop then
+          break
+        end
+        p = stop + #close
+        local kind = #close == 1 and 'string' or 'comment'
+        if kind == 'comment' or sr == row then
+          table.insert(
+            spans,
+            { sr, sc, row, p - 1, kind = kind, eol = kind == 'comment' and not cr and p > #line }
+          )
+        end
+        close = nil
+      end
+    end
+    if cr then
+      break
+    end
+  end
+  return spans
+end
+
+-- Default unsliced PHP host, or one explicit range spanning the whole buffer.
+function M.whole_host(parser, bufnr)
+  local regions = parser:included_regions()
+  if not regions or vim.tbl_count(regions) ~= 1 or not regions[1] then
+    return false
+  end
+  local ranges = regions[1]
+  if not next(ranges) then
+    return true
+  end
+  local r = ranges[1]
+  if not r or vim.tbl_count(ranges) ~= 1 or r[1] ~= 0 or r[2] ~= 0 then
+    return false
+  end
+  local row, col = r[#r == 6 and 4 or 3], r[#r == 6 and 5 or 4]
+  local n = vim.api.nvim_buf_line_count(bufnr)
+  return row == n and col == 0
+    or row == n - 1 and col == #vim.api.nvim_buf_get_lines(bufnr, n - 1, n, false)[1]
+end
+
+function M.language(ft)
+  local resolve = vim.treesitter.language.get_lang
+  return ft == 'php' or (resolve and resolve(ft) == 'php') or ft:match('^php%.') ~= nil
+end
+
+local function buffer_version(bufnr)
+  local id = bufnr == 0 and vim.api.nvim_get_current_buf() or bufnr
+  return id, vim.api.nvim_buf_get_changedtick(id)
+end
+
+-- Both scans produce disjoint spans in source order. Only the last span
+-- starting at or before the cursor can contain it.
+local function span_at(spans, row, col)
+  local first, last = 1, #spans
+  while first <= last do
+    local middle = math.floor((first + last) / 2)
+    local span = spans[middle]
+    if span[1] < row or span[1] == row and span[2] <= col then
+      first = middle + 1
+    else
+      last = middle - 1
+    end
+  end
+  local span = spans[last]
+  if not span or not span[3] or row < span[3] then
+    return span
+  end
+  if row == span[3] and (col < span[4] or col == span[4] and span.eol) then
+    return span
+  end
+end
+
+local function php_ranges(tree, bufnr)
+  local spans, current = {}
+  local query =
+    vim.treesitter.query.parse('php', '[(php_tag) (text_interpolation) (ERROR)] @boundary')
+  for _, mark in query:iter_captures(tree:root(), bufnr) do
+    local row, col = mark:start()
+    local kind = mark:type()
+    local opens = kind == 'php_tag' and M.valid_tag(mark, bufnr, true)
+    if opens and not current then
+      current = { row, col }
+      table.insert(spans, current)
+    elseif current and not opens then
+      current[3], current[4] = row, col
+      current = nil
+    end
+    -- Error recovery can disguise string contents as later comments.
+    if kind == 'ERROR' or (kind == 'php_tag' and not opens) then
+      break
+    end
+  end
+  return spans
+end
+
+local boundaries = setmetatable({}, { __mode = 'k' })
+function M.ownership(tree, bufnr)
+  local id, tick = buffer_version(bufnr)
+  local cached = boundaries[tree]
+  if not cached or cached.bufnr ~= id or cached.tick ~= tick then
+    cached = { bufnr = id, tick = tick, spans = php_ranges(tree, id) }
+    boundaries[tree] = cached
+  end
+  return function(node)
+    return span_at(cached.spans, node:start()) ~= nil
+  end
+end
+
+-- Unicode White_Space at the edges of a verified comment.
+local whitespace = ' \t\n\v\f\r'
+  .. vim.fn.list2str({ 0x0085, 0x00a0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 })
+  .. vim.fn.list2str(vim.fn.range(0x2000, 0x200a))
+
+-- Vim's trim() also consumes combining marks attached to a space.
+-- Match individual UTF-8 code points and preserve the original interior.
+local function trim(body)
+  local first, last = 1, #body
+  while first <= last do
+    local char = body:match('^.[\128-\191]*', first)
+    if not whitespace:find(char, 1, true) then
+      break
+    end
+    first = first + #char
+  end
+  while last >= first do
+    local start = last
+    while start > first and body:byte(start) >= 128 and body:byte(start) < 192 do
+      start = start - 1
+    end
+    if not whitespace:find(body:sub(start, last), 1, true) then
+      break
+    end
+    last = start - 1
+  end
+  return body:sub(first, last)
+end
+
+-- Remove exactly one delimiter pair, independent of the host commentstring.
+function M.comment(raw)
+  local body = raw:match('^//(.*)$')
+    or raw:match('^#(.*)$')
+    or raw:match('^/%*(.*)%*/$')
+    or raw:match('^<!%-%-(.*)%-%->$')
+  local clean = body and trim(body)
+  return clean ~= '' and clean or nil
+end
+
+function M.quoted(raw, keep_quotes)
+  local quote = raw:sub(1, 1)
+  if #raw >= 2 and quote:find('[\'"`]') and raw:sub(-1) == quote then
+    local inside = raw:sub(2, -2)
+    if trim(inside) ~= '' then
+      return keep_quotes and raw or inside
+    end
+  end
+end
+
+local function read(bufnr, span)
+  local raw =
+    table.concat(vim.api.nvim_buf_get_text(bufnr, span[1], span[2], span[3], span[4], {}), '\n')
+  if span.kind == 'comment' then
+    return M.comment(raw)
+  end
+  return M.quoted(raw)
+end
+
+local last_fallback
+local function fallback_ranges(bufnr)
+  local id, tick = buffer_version(bufnr)
+  if not last_fallback or last_fallback.bufnr ~= id or last_fallback.tick ~= tick then
+    last_fallback = { bufnr = id, tick = tick, spans = simple_ranges(id) }
+  end
+  return last_fallback
+end
+
+function M.at_position(bufnr, row, col)
+  local cached = fallback_ranges(bufnr)
+  local span = span_at(cached.spans, row, col)
+  if span and config.config.targets[span.kind] then
+    return read(cached.bufnr, span), span.kind
+  end
+end
+
+function M.comments(bufnr)
+  local cached = fallback_ranges(bufnr)
+  local comments = {}
+  for _, span in ipairs(cached.spans) do
+    if span.kind == 'comment' then
+      comments[span[1]] = read(cached.bufnr, span) or comments[span[1]]
+    end
+  end
+  return comments
+end
+
+return M
