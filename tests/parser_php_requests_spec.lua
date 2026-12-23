@@ -1,0 +1,387 @@
+---@diagnostic disable: undefined-global
+
+describe('PHP translation requests', function()
+  local api = vim.api
+  local uv = vim.uv or vim.loop
+  local query = require('vim.treesitter.query')
+  local hover = require('comment-translate.ui.hover')
+  local translate = require('comment-translate.translate')
+  local get_text, get_lines = vim.treesitter.get_node_text, api.nvim_buf_get_lines
+  local original_query, original_parser = query.get, vim.treesitter.get_parser
+  local original_timer, original_schedule = uv.new_timer, vim.schedule
+  local original_notify, original_job = vim.notify, package.loaded['plenary.job']
+  local original_show, original_translate = hover.show, translate.translate
+  local buf, attempts, requests, failed, timer
+
+  before_each(function()
+    attempts, requests, failed, timer = {}, {}, false, nil
+    package.loaded['plenary.job'] = {
+      new = function(_, opts)
+        return {
+          result = function()
+            return { '[[["ok"]]]' }
+          end,
+          start = function(job)
+            table.insert(requests, opts)
+            opts.on_exit(job, 0)
+          end,
+        }
+      end,
+    }
+    translate.translate = function(body, ...)
+      table.insert(attempts, body)
+      return original_translate(body, ...)
+    end
+    vim.notify = function(message, level)
+      if level == vim.log.levels.ERROR or message:find('hover error', 1, true) then
+        failed = true
+      end
+    end
+    hover.show = function() end
+    buf = api.nvim_create_buf(false, true)
+    api.nvim_set_current_buf(buf)
+  end)
+
+  after_each(function()
+    vim.treesitter.get_node_text, api.nvim_buf_get_lines = get_text, get_lines
+    query.get, vim.treesitter.get_parser = original_query, original_parser
+    uv.new_timer, vim.schedule = original_timer, original_schedule
+    vim.notify, hover.show, translate.translate = original_notify, original_show, original_translate
+    require('comment-translate.autocmds').cleanup_all_timers()
+    api.nvim_buf_delete(buf, { force = true })
+    package.loaded['plenary.job'] = original_job
+  end)
+
+  local function invoke(flow)
+    vim.schedule = function(callback)
+      callback()
+    end
+    if flow == 'manual' then
+      require('comment-translate.commands').hover_translate_on_demand()
+    elseif flow == 'command' then
+      vim.cmd('CommentTranslateHover')
+    elseif flow == 'immersive' then
+      require('comment-translate.commands').enable_immersive(buf)
+    else
+      uv.new_timer = function()
+        return {
+          start = function(_, _, _, callback)
+            timer = callback
+          end,
+          stop = function() end,
+          close = function() end,
+        }
+      end
+      api.nvim_exec_autocmds(flow, { buffer = buf })
+      uv.new_timer = original_timer
+      assert.is_function(timer)
+      timer()
+    end
+  end
+
+  local function verify(expected)
+    assert.is_false(failed)
+    assert.equals(expected and 1 or 0, #attempts, 'Translation attempts')
+    assert.equals(expected and 1 or 0, #requests, 'HTTP requests')
+    if expected then
+      -- Boolean comparisons keep both payloads out of failure diagnostics.
+      assert.is_true(attempts[1] == expected, 'Unexpected translation target')
+      local job = requests[1]
+      assert.is_true(job.command == 'curl' and vim.deep_equal(job.args, { '--config', '-' }))
+      local fields = {}
+      for line in job.writer:gmatch('[^\n]+') do
+        if line:match('^data%-urlencode') then
+          table.insert(fields, line)
+        end
+      end
+      local option = require('comment-translate.translate.curl_config').option
+      assert.is_true(
+        vim.deep_equal(fields, { option('data-urlencode', 'q=' .. expected) }),
+        'Unexpected HTTP body'
+      )
+    end
+  end
+
+  local function configure(profile)
+    if profile == 'missing' then
+      vim.treesitter.get_parser = function()
+        return nil
+      end
+    elseif profile == 'standalone' or profile == 'separate' then
+      local source = profile == 'standalone' and ''
+        or '((text) @injection.content (#set! injection.language "html"))'
+      query.get = function(lang, kind)
+        if lang == 'php' and kind == 'injections' then
+          return query.parse(lang, source)
+        end
+        return original_query(lang, kind)
+      end
+    end
+  end
+
+  -- Each flow must discover its own injections on first use.
+  local function check(name, case)
+    for _, profile in ipairs(case.profiles or { 'native' }) do
+      for _, flow in ipairs({ 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' }) do
+        it(name .. ' / ' .. profile .. ' / ' .. flow, function()
+          if profile ~= 'missing' and not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+            return pending('Run make test-real-parsers for pinned parsers and queries')
+          end
+          configure(profile)
+          local ft = case.ft or 'php'
+          vim.bo[buf].filetype = ft
+          vim.bo[buf].commentstring = ft == 'php' and '// %s' or '<!-- %s -->'
+          api.nvim_buf_set_lines(buf, 0, -1, false, case.lines)
+          local row = case.row or 1
+          local col = assert(case.lines[row]:find(case.at, 1, true)) - 1
+          api.nvim_win_set_cursor(0, { row, col })
+          require('comment-translate').setup({ cache = { enabled = false }, targets = case.targets })
+          if profile == 'parse failure' then
+            original_parser(buf).parse = function()
+              error('forced parse failure')
+            end
+          end
+          invoke(flow)
+          local expected = case.hover
+          if flow == 'immersive' then
+            expected = case.immersive
+          end
+          verify(expected)
+          if case.template then
+            local root = original_parser(buf)
+            assert.is_true(next(root:trees()) ~= nil)
+            assert.equals(profile ~= 'standalone', root:children().html ~= nil)
+          end
+        end)
+      end
+    end
+  end
+
+  -- Count source reads separately from the request checks. Repeating or
+  -- advancing a lookup must not read the entire prefix again.
+  local function check_reuse(profile, prefix, suffix, run)
+    if profile ~= 'missing' and not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    configure(profile)
+    vim.bo[buf].filetype = 'php'
+    local lines = {}
+    for i = 1, 64 do
+      lines[i] = prefix
+    end
+    vim.list_extend(lines, suffix)
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    require('comment-translate').setup({ cache = { enabled = false } })
+
+    local reads = 0
+    vim.treesitter.get_node_text = function(...)
+      reads = reads + 1
+      return get_text(...)
+    end
+    api.nvim_buf_get_lines = function(...)
+      local result = get_lines(...)
+      reads = reads + #result
+      return result
+    end
+    run(function(row, col, expected, warm)
+      api.nvim_win_set_cursor(0, { row, col })
+      attempts, requests, reads = {}, {}, 0
+      invoke('command')
+      verify(expected)
+      if warm then
+        assert.is_true(reads < 16, 'Repeated lookup reread the prefix')
+      end
+    end)
+  end
+
+  for _, profile in ipairs({ 'native', 'separate' }) do
+    it('reuses verified and rejected HTML prefixes / ' .. profile, function()
+      check_reuse(profile, '<p>前</p>', {
+        '<!-- first -->',
+        '<!-- next -->',
+        '<b>x</b>',
+        '<!-- withheld -->',
+      }, function(lookup)
+        lookup(65, 5, 'first')
+        lookup(65, 6, 'first', true)
+        lookup(66, 5, 'next', true)
+        lookup(68, 5, nil)
+        lookup(68, 6, nil, true)
+        lookup(65, 5, 'first', true)
+        local config = require('comment-translate.config')
+        config.setup({ targets = { comment = false, string = true }, cache = { enabled = false } })
+        lookup(65, 5, nil, true)
+        config.setup({ cache = { enabled = false } })
+        local root = original_parser(buf)
+        root:set_included_regions({ { { 64, 0, 65, 0 } } })
+        lookup(65, 5, nil)
+        root:set_included_regions({ { { 0, 0, 68, 0 } } })
+        lookup(65, 5, 'first')
+        api.nvim_buf_set_lines(buf, 66, 67, false, { '<p>x</p>' })
+        lookup(68, 5, 'withheld')
+        api.nvim_buf_set_lines(buf, 0, 1, false, { '<b>前</b>' })
+        lookup(65, 5, nil)
+      end)
+    end)
+  end
+
+  for _, profile in ipairs({ 'native', 'missing' }) do
+    it('reuses PHP ranges only until the next edit / ' .. profile, function()
+      local prefix = profile == 'native' and '?><?php' or "$x = 'a';"
+      check_reuse(profile, prefix, { '// note' }, function(lookup)
+        api.nvim_buf_set_lines(buf, 0, 1, false, { '<?php' })
+        lookup(65, 3, 'note')
+        lookup(65, 4, 'note', true)
+        api.nvim_buf_set_lines(buf, 63, 64, false, { '?>' })
+        lookup(65, 3, nil)
+        lookup(65, 4, nil, true)
+      end)
+    end)
+  end
+
+  local original = {
+    '<?php echo "前"; ?>',
+    '<main>',
+    '<script>',
+    'const first = 1;',
+    'const second = 2;',
+    '</script>',
+    '</main>',
+    '<?php // 後',
+  }
+  for _, point in ipairs({
+    { 'script identifier', 4, 'first' },
+    { 'HTML tag', 2, 'main' },
+    { 'PHP string', 1, '前', '前' },
+    { 'PHP comment', 8, '後', '後' },
+  }) do
+    check(point[1], {
+      template = true,
+      lines = original,
+      profiles = { 'standalone', 'native', 'separate' },
+      row = point[2],
+      at = point[3],
+      hover = point[4],
+      immersive = '後',
+    })
+  end
+
+  -- Embedded JS comments are hover targets only in this template.
+  local embedded = { 'native', 'separate' }
+  local injected = { '<main><script>const msg = "sample"; // note', '</script></main>' }
+  check(
+    'injected string',
+    { lines = injected, profiles = embedded, at = 'sample', hover = '"sample"' }
+  )
+  check('injected comment', {
+    lines = injected,
+    profiles = embedded,
+    at = 'note',
+    hover = 'note',
+  })
+  check('HTML text', {
+    profiles = embedded,
+    lines = { '<p>前 sample</p>' },
+    at = 'sample',
+    hover = '前 sample',
+  })
+  check('CSS string', {
+    profiles = embedded,
+    lines = { '<style>p { content: "sample"; }</style>' },
+    at = 'sample',
+    hover = 'sample',
+  })
+  check('disabled embedded comment', {
+    profiles = embedded,
+    lines = injected,
+    at = 'note',
+    targets = { comment = false, string = true },
+  })
+  check('missing HTML injection', {
+    profiles = { 'standalone' },
+    lines = injected,
+    at = 'note',
+  })
+  check('fragmented script', {
+    profiles = embedded,
+    lines = { '<script>const s = "<?php ?>/* sample */";</script>' },
+    at = 'sample',
+  })
+  check('invalid opening tag', {
+    profiles = { 'native', 'missing' },
+    lines = { '<?phpX // sample' },
+    at = 'sample',
+  })
+  check('mixed markup without parser', {
+    profiles = { 'missing' },
+    lines = { '<?php ?>', '<script>const x="off // sample"; code();</script>' },
+    row = 2,
+    at = 'code',
+  })
+  check(
+    'failed parse',
+    { profiles = { 'parse failure' }, lines = { '<?php // note' }, at = 'note' }
+  )
+
+  local both = { 'native', 'missing' }
+  check('disabled comment containing quotes', {
+    profiles = both,
+    lines = { '<?php // "sample"' },
+    at = 'sample',
+    targets = { comment = false, string = true },
+  })
+  check('disabled string containing slashes', {
+    profiles = both,
+    lines = { '<?php $s="off // sample";' },
+    at = 'sample',
+    targets = { comment = true, string = false },
+  })
+  check(
+    'between quoted strings',
+    { profiles = both, lines = { [[<?php $x = 'a"'; $code = 1; $y = '"b';]] }, at = 'code' }
+  )
+  check(
+    'simple quoted string',
+    { profiles = both, lines = { [[<?php $s = 'sample';]] }, at = 'sample', hover = 'sample' }
+  )
+  check('multiline string', {
+    profiles = both,
+    lines = { '<?php $s="a', 'https://sample"; $code = 1;' },
+    row = 2,
+    at = 'code',
+  })
+  check('after multiline string', {
+    profiles = both,
+    lines = { '<?php $s="a', 'text";', '// note' },
+    row = 3,
+    at = 'note',
+    hover = 'note',
+    immersive = 'note',
+  })
+  check('after block terminator', {
+    profiles = both,
+    lines = { '<?php /* first', 'text// sample */ $code = 1;' },
+    row = 2,
+    at = 'code',
+    immersive = 'first\ntext// sample',
+  })
+  check('empty trailing comment', {
+    profiles = both,
+    lines = { '<?php /* note */ //' },
+    at = 'note',
+    hover = 'note',
+    immersive = 'note',
+  })
+  check('Markdown PHP block', {
+    ft = 'markdown',
+    lines = { '```php', '<?php /* first', 'second */', '```' },
+    row = 3,
+    at = 'second',
+    hover = 'first\nsecond',
+    immersive = 'first\nsecond',
+  })
+  check(
+    'Markdown outside PHP tags',
+    { ft = 'markdown', lines = { '```php', '<?php ?>// sample', '```' }, row = 2, at = 'sample' }
+  )
+end)
