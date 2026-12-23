@@ -45,8 +45,10 @@ Reply in Japanese. Write tracked documentation in English.
 - Keep secrets, personal data and source text out of argv, logs, diagnostics,
   persistent storage and test output. Pass curl config via stdin with `--config -`.
   Keep the translation cache in memory and isolated by service and settings.
-- Update `README.md` and `doc/comment-translate.txt` together when public
-  behavior, configuration or data handling changes. Run `make docs` for Vim help.
+- Keep public behavior and privacy guidance consistent across both guides.
+  Use `README.md` for getting started and common workflows. Keep detailed
+  options, behavior and limitations in `doc/comment-translate.txt`.
+  Update only the affected sections. Run `make docs` after help changes.
 - Before an authorized GitHub write, verify the login with the writing client
   (`gh api user --jq .login` for gh). Stop unless it is `noir4y`. Verify the
   returned author after creation.
