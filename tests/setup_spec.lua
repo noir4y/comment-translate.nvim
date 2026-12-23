@@ -324,6 +324,37 @@ describe('translation work across setup', function()
     )
   end
 
+  it('skips the returning document when WinEnter visits an existing quickfix window', function()
+    local src = vim.api.nvim_get_current_win()
+    vim.cmd('copen 3')
+    local quickfix = vim.api.nvim_get_current_win()
+    vim.api.nvim_set_current_win(src)
+    plugin.setup(ollama(false))
+    hover.show('popup')
+    vim.api.nvim_set_current_win(hover.winid())
+    on_return('BufLeave', hover.bufnr(), function()
+      plugin.setup({ immersive = { enabled = true }, hover = { enabled = false } })
+    end)
+    local visited = false
+    on_return('WinEnter', bufnr, function()
+      if not visited then
+        vim.api.nvim_set_current_win(quickfix)
+        visited = vim.api.nvim_get_current_win() == quickfix
+        vim.api.nvim_set_current_win(src)
+      end
+    end)
+    vim.api.nvim_set_current_win(src)
+    flush()
+    vim.api.nvim_win_close(quickfix, false)
+    assert.is_true(visited)
+    assert.equals(0, #jobs)
+    assert.equals(0, #attempts)
+
+    vim.cmd.CommentTranslateUpdate()
+    assert.equals(1, #jobs)
+    assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+  end)
+
   local function return_with_preview(same_buffer, event)
     local src = vim.api.nvim_get_current_win()
     vim.cmd.vsplit()
