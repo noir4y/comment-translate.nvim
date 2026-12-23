@@ -146,6 +146,7 @@ describe('parser target request boundary', function()
         close = function() end,
         show = function() end,
         bufnr = function() end,
+        is_hover_buffer = require('comment-translate.ui.hover').is_hover_buffer,
         begin_manual_request = require('comment-translate.ui.hover').begin_manual_request,
       },
       virtual_text = {

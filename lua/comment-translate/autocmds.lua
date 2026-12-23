@@ -11,6 +11,17 @@ local manual_hover_refs = {
   ui = nil,
 }
 
+function M.after_autocmds(callback)
+  local function run()
+    if vim.fn.state('x') ~= '' then
+      vim.defer_fn(run, 10)
+    else
+      callback()
+    end
+  end
+  vim.schedule(run)
+end
+
 ---@param bufnr number
 local function cleanup_timer(bufnr)
   if hover_timers[bufnr] then
@@ -56,6 +67,7 @@ local function close_stale_hover(ui)
 end
 
 function M.setup_hover(config, parser, translate, ui)
+  M.cleanup_all_timers()
   local hover_group = vim.api.nvim_create_augroup('CommentTranslateHover', { clear = true })
 
   manual_hover_refs.config = config
@@ -63,7 +75,8 @@ function M.setup_hover(config, parser, translate, ui)
   manual_hover_refs.translate = translate
   manual_hover_refs.ui = ui
 
-  if not config.config.hover.enabled then
+  local settings = config.config
+  if not settings.hover.enabled then
     return
   end
 
@@ -85,12 +98,13 @@ function M.setup_hover(config, parser, translate, ui)
       hover_timers[bufnr] = timer
 
       timer:start(config.config.hover.delay, 0, function()
-        vim.schedule(function()
+        M.after_autocmds(function()
           local ok = pcall(function()
             if
               config.config.hover.enabled
               and config.config.hover.auto
               and hover_timers[bufnr] == timer
+              and vim.api.nvim_get_current_buf() == bufnr
             then
               if is_hover_context(ui) then
                 return
@@ -130,7 +144,7 @@ function M.setup_hover(config, parser, translate, ui)
       cleanup_timer(bufnr)
 
       vim.defer_fn(function()
-        if is_hover_context(ui) then
+        if settings ~= config.config or is_hover_context(ui) then
           return
         end
         local text, _ = parser.get_text_at_cursor()
@@ -185,14 +199,63 @@ function M.setup_hover(config, parser, translate, ui)
   })
 end
 
-function M.setup_immersive(commands, ui)
+function M.setup_immersive(commands, ui, enabled)
   local immersive_group = vim.api.nvim_create_augroup('CommentTranslateImmersive', { clear = true })
+
+  local returning
+  if
+    enabled
+    and vim.fn.state('x') ~= ''
+    and is_hover_buffer(ui, vim.api.nvim_get_current_buf())
+  then
+    returning = { first_left = {} }
+    M.after_autocmds(function()
+      returning = nil
+    end)
+  end
+
+  vim.api.nvim_create_autocmd({ 'BufLeave', 'WinLeave' }, {
+    group = immersive_group,
+    callback = function(args)
+      if returning and not returning.buf and args.event == 'BufLeave' then
+        local winid = vim.api.nvim_get_current_win()
+        returning.first_left[winid] = returning.first_left[winid] or args.buf
+      end
+      if is_hover_buffer(ui, args.buf) then
+        commands.defer_immersive()
+      elseif returning and not returning.buf and args.event == 'WinLeave' then
+        -- A nested window visit can start before the returning buffer's BufEnter.
+        returning.buf = args.buf
+      end
+    end,
+  })
 
   vim.api.nvim_create_autocmd('BufEnter', {
     group = immersive_group,
     callback = function()
       local bufnr = vim.api.nvim_get_current_buf()
       if is_hover_buffer(ui, bufnr) then
+        return
+      end
+      local transition = returning
+      if transition and not transition.buf then
+        local winid = vim.api.nvim_get_current_win()
+        local original = transition.first_left[winid]
+        if original then
+          commands.enable_immersive(bufnr, function()
+            if transition.buf then
+              return transition.buf ~= bufnr
+            end
+            -- A same-window preview can switch back without firing WinLeave.
+            return vim.api.nvim_get_current_win() == winid
+              and vim.api.nvim_get_current_buf() == original
+              and bufnr ~= original
+          end)
+          return
+        end
+        transition.buf = bufnr
+      end
+      if transition and transition.buf == bufnr then
         return
       end
 
@@ -206,9 +269,9 @@ function M.setup_immersive(commands, ui)
 
   vim.api.nvim_create_autocmd('BufWritePost', {
     group = immersive_group,
-    callback = function()
-      if commands.is_immersive_enabled() then
-        commands.update_immersive()
+    callback = function(args)
+      if commands.is_immersive_enabled(args.buf) then
+        commands.update_immersive(args.buf)
       end
     end,
   })

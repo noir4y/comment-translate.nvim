@@ -268,7 +268,8 @@ function M.translate(text, target_lang, source_lang, callback)
   end
 
   local config = require('comment-translate.config')
-  local llm_config = config.config.llm
+  local settings = config.config
+  local llm_config = settings.llm
   local provider = llm_config.provider or 'openai'
   local model = llm_config.model
   local endpoint = resolve_endpoint(provider, llm_config)
@@ -292,7 +293,7 @@ function M.translate(text, target_lang, source_lang, callback)
     return
   end
 
-  if #text > config.config.max_length then
+  if #text > settings.max_length then
     vim.schedule(function()
       callback(nil)
     end)
@@ -368,7 +369,7 @@ function M.translate(text, target_lang, source_lang, callback)
     'silent',
     'show-error',
     'fail',
-    curl_config.option('max-time', tostring(config.config.llm.timeout)),
+    curl_config.option('max-time', tostring(llm_config.timeout)),
     curl_config.option('request', 'POST'),
   }
 
@@ -386,6 +387,10 @@ function M.translate(text, target_lang, source_lang, callback)
     on_stderr = function() end,
     on_exit = function(j, exit_code)
       vim.schedule(function()
+        if settings ~= config.config then
+          callback(nil)
+          return
+        end
         if exit_code ~= 0 then
           vim.notify('comment-translate: LLM translation failed (curl error)', vim.log.levels.WARN)
           callback(nil)

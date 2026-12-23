@@ -92,6 +92,9 @@ If you already manage parsers through `nvim-treesitter`, you can keep doing so.
 Hover popups are positioned near the displayed cursor, including after scrolling.
 They may overlap neighboring splits when space is limited.
 
+The plugin can close a popup formatted by a Markdown `FileType` handler.
+If you edit the popup after it opens, the plugin leaves it open.
+
 ```lua
 vim.keymap.set('n', '<leader>th', '<cmd>CommentTranslateHover<CR>', { silent = true })
 ```
@@ -137,6 +140,37 @@ immersive translation. `:noautocmd write` preserves the pending batch if the
 buffer text stays the same. Editing alone does not start new requests. Already
 displayed inline translations remain until refreshed or immersive mode is
 disabled.
+
+### Reconfiguring translation
+
+Calling `setup()` again cancels pending automatic and manual hovers, immersive
+batches, and selection replacements. It clears inline translations in all
+buffers and leaves an already displayed hover open. HTTP requests already
+sent can finish. The plugin ignores their results and keeps existing cache
+entries.
+
+Each call starts with the defaults. Omitting `translate_service` selects Google.
+If both `immersive.enabled` and `targets.comment` are true, the plugin can send
+comments in the current buffer to the new service immediately. On ordinary
+buffer changes, a `BufEnter` handler that switches services can run after the
+plugin has already sent a request to the previous service.
+
+Once the plugin detects that you are leaving a hover, it waits for the return
+autocommands to finish before starting an immersive batch or an automatic
+hover request. An earlier `BufLeave` handler that saves files can still
+trigger a request to the current service before a later handler switches it.
+
+If the last `setup()` call runs in the hover's `BufLeave` handler, the plugin
+skips the initial batch in the document you return to. This also applies if
+`WinEnter` briefly shows another buffer in the same window and switches back.
+Other buffers can still refresh on entry. Use `:CommentTranslateUpdate` to
+refresh the returning document.
+
+If a split still shows a translation after the popup closes, immersive mode
+and automatic hover skip the original result. They can translate edited text
+until you restore the original content. Manual hover remains available.
+
+`:CommentTranslateSetup` calls `setup({})`.
 
 ### Translation Targets and Parsing
 

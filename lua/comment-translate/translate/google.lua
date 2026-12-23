@@ -50,7 +50,8 @@ function M.translate(text, target_lang, source_lang, callback)
   end
 
   local config = require('comment-translate.config')
-  if #text > config.config.max_length then
+  local settings = config.config
+  if #text > settings.max_length then
     vim.schedule(function()
       callback(nil)
     end)
@@ -99,6 +100,10 @@ function M.translate(text, target_lang, source_lang, callback)
     on_stderr = function() end,
     on_exit = function(j, exit_code)
       vim.schedule(function()
+        if settings ~= config.config then
+          callback(nil)
+          return
+        end
         if exit_code ~= 0 then
           vim.notify('comment-translate: Translation failed (curl error)', vim.log.levels.WARN)
           callback(nil)

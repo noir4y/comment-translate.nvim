@@ -817,6 +817,7 @@ describe('immersive async lifecycle', function()
     }
     local fake_ui = {
       hover = {
+        is_hover_buffer = require('comment-translate.ui.hover').is_hover_buffer,
         close = function() end,
       },
       virtual_text = {

@@ -310,6 +310,41 @@ describe('timer_cleanup', function()
     end)
   end
 
+  for _, started in ipairs({ false, true }) do
+    it('discards automatic hover across setup, started=' .. tostring(started), function()
+      config.setup({ translate_service = 'llm', llm = { provider = 'ollama' } })
+      autocmds.setup_hover(config, parser, translate, ui)
+      trigger_autocmd('CursorHold')
+      if started then
+        trigger_timer(timers[1])
+      else
+        timers[1].callback()
+      end
+      config.setup({})
+      autocmds.setup_hover(config, parser, translate, ui)
+      flush_schedule()
+      if started then
+        reply_translate(1, 'old')
+      end
+      assert.equals(started and 1 or 0, #translate_requests)
+      assert.same({}, hover_state.shown)
+      trigger_autocmd('CursorHoldI')
+      trigger_timer(timers[2])
+      reply_translate(started and 2 or 1, 'new')
+      assert.same({ 'new' }, hover_state.shown)
+    end)
+  end
+
+  it('ignores deferred cursor moves from before setup', function()
+    set_source_position(POS.code)
+    trigger_autocmd('CursorMoved')
+    config.setup({ hover = { enabled = false } })
+    autocmds.setup_hover(config, parser, translate, ui)
+    local before = hover_state.close_calls
+    trigger_deferred(#deferred_callbacks)
+    assert.equals(before, hover_state.close_calls)
+  end)
+
   it('automatically translates and shows hover on CursorHold', function()
     set_source_position(POS.comment_a)
     trigger_autocmd('CursorHold')
