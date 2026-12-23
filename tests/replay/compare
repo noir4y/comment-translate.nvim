@@ -1,0 +1,3 @@
+#!/bin/sh
+export NVIM_LOG_FILE=/dev/null
+exec "${NVIM:-nvim}" --headless --noplugin -i NONE -u NONE -l tests/replay/compare.lua "$@"

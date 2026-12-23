@@ -158,6 +158,7 @@ Run these commands at the repository root. Translation tests use fake jobs.
 | Run quick tests | `make test` |
 | Run one spec | `make test-file FILE=tests/parser_targets_spec.lua` |
 | Run the full suite with pinned parsers | `make test-real-parsers` |
+| [Compare translation requests across revisions](tests/replay/README.md) | `tests/replay/compare HEAD main HEAD` |
 | Generate Vim help tags | `make docs` |
 
 For parser changes, start with `make test-real-parsers FILE=tests/parser_targets_spec.lua`
@@ -191,6 +192,29 @@ head matches the expected result.
 
 Run `python3 -I .github/scripts/test_request_summary.py` to check the job
 summary and exit codes locally.
+
+### Replay the PHP hover regression
+
+Run `make test-php-hover-replay` to reproduce the failure in
+[issue #38](https://github.com/noir4y/comment-translate.nvim/issues/38).
+When HTML implicitly closed a tag that PHP helped generate, hover could
+send text from a string even with string translation disabled.
+
+If either commit is missing, run `git fetch origin refs/pull/32/head` first.
+The replay loads each revision in a temporary directory. Both runs use the
+same local tests and pinned parsers. The regular suite needs no Git history.
+
+The table applies to both `native` and `separate` HTML injections for each
+hover entry point (`CursorHold`, `CursorHoldI`, `manual`, and `command`).
+
+| Case ID | `81e62fb` (faulty) | `c91bcf0` (corrected) |
+| --- | --- | --- |
+| `implicit close blocked` | Unexpected translation attempt detected | 0 attempts, 0 fake requests |
+| `implicit close preceding` | 1 attempt, 1 fake request, exact match | 1 attempt, 1 fake request, exact match |
+
+The replay compares both bodies with the expected comment in memory.
+It fails if it misses the bug, the comment fails either check, or a case
+cannot run.
 
 ## License
 

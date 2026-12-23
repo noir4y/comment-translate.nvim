@@ -1,5 +1,7 @@
 ---@diagnostic disable: undefined-global
 
+local replay_case, unexpected_attempt = ...
+
 describe('PHP translation requests', function()
   local api = vim.api
   local uv = vim.uv or vim.loop
@@ -81,7 +83,11 @@ describe('PHP translation requests', function()
 
   local function verify(expected)
     assert.is_false(failed)
-    assert.equals(expected and 1 or 0, #attempts, 'Translation attempts')
+    if expected then
+      assert.equals(1, #attempts, 'Translation attempts')
+    elseif #attempts > 0 then
+      error(unexpected_attempt or ('Expected 0 translation attempts, got %d'):format(#attempts), 0)
+    end
     assert.equals(expected and 1 or 0, #requests, 'HTTP requests')
     if expected then
       -- Boolean comparisons keep both payloads out of failure diagnostics.
@@ -121,9 +127,11 @@ describe('PHP translation requests', function()
 
   -- Each flow must discover its own injections on first use.
   local function check(name, case)
+    local run = replay_case or it
+    local flows = case.flows or { 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' }
     for _, profile in ipairs(case.profiles or { 'native' }) do
-      for _, flow in ipairs({ 'CursorHold', 'CursorHoldI', 'manual', 'command', 'immersive' }) do
-        it(name .. ' / ' .. profile .. ' / ' .. flow, function()
+      for _, flow in ipairs(flows) do
+        run(name .. ' / ' .. profile .. ' / ' .. flow, function()
           if profile ~= 'missing' and not vim.env.COMMENT_TRANSLATE_TEST_RTP then
             return pending('Run make test-real-parsers for pinned parsers and queries')
           end
@@ -135,6 +143,7 @@ describe('PHP translation requests', function()
           local row = case.row or 1
           local col = assert(case.lines[row]:find(case.at, 1, true)) - 1
           api.nvim_win_set_cursor(0, { row, col })
+          assert.same({ row, col }, api.nvim_win_get_cursor(0))
           require('comment-translate').setup({ cache = { enabled = false }, targets = case.targets })
           if profile == 'parse failure' then
             original_parser(buf).parse = function()
@@ -146,15 +155,38 @@ describe('PHP translation requests', function()
           if flow == 'immersive' then
             expected = case.immersive
           end
-          verify(expected)
           if case.template then
             local root = original_parser(buf)
             assert.is_true(next(root:trees()) ~= nil)
             assert.equals(profile ~= 'standalone', root:children().html ~= nil)
           end
+          if case.html_trees then
+            local html = assert(original_parser(buf):children().html, 'Missing HTML injection')
+            assert.equals(case.html_trees[profile], vim.tbl_count(html:trees()))
+          end
+          verify(expected)
+          return #attempts, #requests
         end)
       end
     end
+  end
+
+  local function implicit_close(name, line, at, expected)
+    check('implicit close ' .. name, {
+      profiles = { 'native', 'separate' },
+      html_trees = { native = 1, separate = 2 },
+      flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command' },
+      lines = { line },
+      at = at,
+      targets = { comment = true, string = false },
+      hover = expected,
+    })
+  end
+  local source = '<p<?= "y-script" ?>>print("<div><!-- sample --></div>")</py-script>'
+  implicit_close('blocked', source, 'sample', false)
+  implicit_close('preceding', '<!-- 隣 -->' .. source, '隣', '隣')
+  if replay_case then
+    return
   end
 
   -- Count source reads separately from the request checks. Repeating or
