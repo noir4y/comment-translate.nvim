@@ -212,6 +212,11 @@ mapping captures the selection when it runs. Later motions in a macro do
 not change the submitted range. The plugin skips replacement if the buffer
 changes or becomes unmodifiable before the translation returns.
 
+If the LLM provider reports that it reached its output limit, the plugin
+shows `Translation failed` and leaves the selected text unchanged. It does
+not cache the partial translation. Retrying sends a new request. A completed
+translation can still replace several lines with one.
+
 - Characterwise (v) respects |'selection'| and UTF-8 character boundaries.
 - Linewise (V) replaces the selected lines.
 - Visual Block (CTRL-V) sends the selected rectangle in a single request.

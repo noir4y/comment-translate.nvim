@@ -93,7 +93,9 @@ disable a mapping, see `:help comment-translate-keymaps`.
   and can send comments as you enter or save other buffers.
 - Visual replacement sends the selection independently of the target settings.
   A block selection sends only the rectangle. If you edit the buffer before
-  the result arrives, the plugin skips replacement.
+  the result arrives, the plugin skips replacement. If an LLM reports that
+  it hit its output limit, the plugin leaves your text unchanged and skips
+  caching the partial translation.
 
 Tree-sitter identifies translation targets. Where the plugin falls back to
 regular expressions, it can mistake text inside a string for a comment.

@@ -486,6 +486,81 @@ describe('translate.llm', function()
     assert.matches('Failed to parse LLM response', notify_messages[1].msg)
   end)
 
+  describe('Visual replacement', function()
+    local bufnr
+    local source = { 'first line', 'second line', 'third line' }
+
+    before_each(function()
+      package.loaded['comment-translate.commands'] = nil
+      bufnr = vim.api.nvim_create_buf(false, true)
+      vim.api.nvim_set_current_buf(bufnr)
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, source)
+      vim.cmd('let &l:undolevels = &l:undolevels')
+    end)
+
+    after_each(function()
+      vim.api.nvim_buf_delete(bufnr, { force = true })
+    end)
+
+    local function replace()
+      notify_messages = {}
+      vim.cmd('normal! gg0V2j')
+      require('comment-translate.commands').replace_selection()
+      assert.is_true(vim.wait(1000, function()
+        return #notify_messages > 0
+      end))
+      return vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+    end
+
+    local responses = {
+      openai = function(limited)
+        local reason = limited and 'length' or 'stop'
+        return { choices = { { finish_reason = reason, message = { content = 'short' } } } }
+      end,
+      anthropic = function(limited)
+        local reason = limited and 'max_tokens' or 'end_turn'
+        return { stop_reason = reason, content = { { type = 'text', text = 'short' } } }
+      end,
+      gemini = function(limited)
+        local reason = limited and 'MAX_TOKENS' or 'STOP'
+        local content = { parts = { { text = 'short' } } }
+        return { candidates = { { finishReason = reason, content = content } } }
+      end,
+      ollama = function(limited)
+        local reason = limited and 'length' or 'stop'
+        return { done = true, done_reason = reason, message = { content = 'short' } }
+      end,
+    }
+
+    for provider, response in pairs(responses) do
+      it('rejects truncated ' .. provider .. ' output and caches a completed retry', function()
+        config.setup({
+          translate_service = 'llm',
+          llm = { provider = provider, api_key = 'fixture-key' },
+          cache = { enabled = true },
+        })
+        job_state.stdout = vim.fn.json_encode(response(true))
+        local tick = vim.b[bufnr].changedtick
+        assert.is_true(vim.deep_equal(source, replace()))
+        assert.equals(tick, vim.b[bufnr].changedtick)
+        assert.equals(1, job_state.new_calls)
+        assert.equals(0, cache.size())
+        assert.equals(1, #notify_messages)
+        assert.is_true(notify_messages[1].msg == 'Translation failed')
+
+        job_state.stdout = vim.fn.json_encode(response(false))
+        assert.is_true(vim.deep_equal({ 'short' }, replace()))
+        assert.equals(2, job_state.new_calls)
+        assert.equals(1, cache.size())
+
+        vim.cmd('silent undo')
+        assert.is_true(vim.deep_equal(source, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)))
+        assert.is_true(vim.deep_equal({ 'short' }, replace()))
+        assert.equals(2, job_state.new_calls)
+      end)
+    end
+  end)
+
   it('should reuse cache and avoid duplicate requests', function()
     config.setup({
       llm = {
