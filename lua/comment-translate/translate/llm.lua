@@ -94,6 +94,9 @@ local function extract_translated_text(provider, response)
   end
 
   if provider == 'anthropic' then
+    if response.stop_reason == 'max_tokens' then
+      return nil
+    end
     local content = response.content
     if type(content) ~= 'table' then
       return nil
@@ -115,6 +118,9 @@ local function extract_translated_text(provider, response)
     if type(candidates) ~= 'table' or type(candidates[1]) ~= 'table' then
       return nil
     end
+    if candidates[1].finishReason == 'MAX_TOKENS' then
+      return nil
+    end
     local content = candidates[1].content
     if type(content) ~= 'table' or type(content.parts) ~= 'table' then
       return nil
@@ -132,6 +138,9 @@ local function extract_translated_text(provider, response)
   end
 
   if provider == 'ollama' then
+    if response.done_reason == 'length' then
+      return nil
+    end
     local message = response.message
     if type(message) ~= 'table' or type(message.content) ~= 'string' then
       return nil
@@ -142,6 +151,9 @@ local function extract_translated_text(provider, response)
   -- OpenAI response format
   local choices = response.choices
   if type(choices) ~= 'table' or type(choices[1]) ~= 'table' then
+    return nil
+  end
+  if choices[1].finish_reason == 'length' then
     return nil
   end
 
