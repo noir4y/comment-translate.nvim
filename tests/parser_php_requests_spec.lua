@@ -9,6 +9,7 @@ describe('PHP translation requests', function()
   local hover = require('comment-translate.ui.hover')
   local translate = require('comment-translate.translate')
   local get_text, get_lines = vim.treesitter.get_node_text, api.nvim_buf_get_lines
+  local get_buf_text = api.nvim_buf_get_text
   local original_query, original_parser = query.get, vim.treesitter.get_parser
   local original_timer, original_schedule = uv.new_timer, vim.schedule
   local original_notify, original_job = vim.notify, package.loaded['plenary.job']
@@ -46,6 +47,7 @@ describe('PHP translation requests', function()
 
   after_each(function()
     vim.treesitter.get_node_text, api.nvim_buf_get_lines = get_text, get_lines
+    api.nvim_buf_get_text = get_buf_text
     query.get, vim.treesitter.get_parser = original_query, original_parser
     uv.new_timer, vim.schedule = original_timer, original_schedule
     vim.notify, hover.show, translate.translate = original_notify, original_show, original_translate
@@ -187,6 +189,94 @@ describe('PHP translation requests', function()
   implicit_close('preceding', '<!-- 隣 -->' .. source, '隣', '隣')
   if replay_case then
     return
+  end
+
+  local function hover_work(profile, fragments, rescan)
+    local front = '<!-- 隣 --><p>x</p><!-- next -->'
+    local branches = '<?php if ($flag): ?><p>a</p><?php else: ?><p>b</p><?php endif; ?>'
+    local body = front .. branches .. ('<p>x</p><?php ?>\n'):rep(fragments) .. '<!-- end -->'
+    local lines = vim.split(body, '\n')
+    vim.bo[buf].filetype = 'php'
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    require('comment-translate').setup({
+      cache = { enabled = false },
+      targets = { comment = true, string = false },
+    })
+
+    local work, bytes = {}, 0
+    local function count(read)
+      return function(id, ...)
+        local result = read(id, ...)
+        if id == buf or (id == 0 and api.nvim_get_current_buf() == buf) then
+          for _, line in ipairs(result) do
+            bytes = bytes + #line
+          end
+        end
+        return result
+      end
+    end
+    api.nvim_buf_get_lines, api.nvim_buf_get_text = count(get_lines), count(get_buf_text)
+
+    local function lookup(phase, row, target, expected)
+      local col = assert(lines[row]:find(target, 1, true)) - 1
+      api.nvim_win_set_cursor(0, { row, col })
+      attempts, requests, bytes = {}, {}, 0
+      if rescan then
+        for _ = 1, fragments do
+          api.nvim_buf_get_lines(buf, 0, -1, false)
+        end
+      end
+      invoke('command')
+      work[phase] = bytes
+      verify(expected)
+      assert.is_true(work[phase] > 0, 'No buffer reads during ' .. phase)
+    end
+
+    lookup('first', 1, '隣', '隣')
+    lookup('same', 1, '隣', '隣')
+    lookup('move', 1, 'next', 'next')
+    local root = original_parser(buf)
+    assert.is_false(root:trees()[1]:root():has_error())
+    local html = assert(root:children().html, 'Missing HTML injection')
+    local ranges = 0
+    for _, region in pairs(html:included_regions()) do
+      ranges = ranges + #region
+    end
+    assert.equals(fragments + 4, ranges)
+    assert.equals(profile == 'native' and 1 or ranges, vim.tbl_count(html:trees()))
+
+    lines[1] = lines[1]:gsub('<p>x</p>', '<b>x</b>', 1)
+    api.nvim_buf_set_lines(buf, 0, 1, false, { lines[1] })
+    lookup('edited', 1, 'next', nil)
+    lookup('neighbor', 1, '隣', '隣')
+    lookup('tail', #lines, 'end', nil)
+    return work
+  end
+
+  local function check_growth(profile, rescan)
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    configure(profile)
+    local small = hover_work(profile, 16, rescan)
+    api.nvim_buf_delete(buf, { force = true })
+    buf = api.nvim_create_buf(false, true)
+    api.nvim_set_current_buf(buf)
+    local large = hover_work(profile, 128, rescan)
+    for phase, baseline in pairs(small) do
+      local bounded = large[phase] <= 16 * baseline
+      local message = ('%s bytes (16/128) = %d/%d'):format(phase, baseline, large[phase])
+      assert.equals(not rescan, bounded, message)
+    end
+  end
+
+  for _, profile in ipairs({ 'native', 'separate' }) do
+    it('bounds hover reads as markup fragments grow / ' .. profile, function()
+      check_growth(profile, false)
+    end)
+    it('detects a full buffer read per markup fragment / ' .. profile, function()
+      check_growth(profile, true)
+    end)
   end
 
   -- Count source reads separately from the request checks. Repeating or
