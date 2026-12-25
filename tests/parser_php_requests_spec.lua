@@ -388,10 +388,11 @@ describe('PHP translation requests', function()
     })
   end
 
+  local php_profiles = { 'standalone', 'native', 'separate' }
   local function later_php(name, prefix, line, expected, immersive, targets)
     check(name, {
       template = not targets or targets.comment ~= false,
-      profiles = { 'standalone', 'native', 'separate' },
+      profiles = php_profiles,
       lines = { prefix, '<rss><?php', line, '?></rss>' },
       row = 3,
       at = 'テスト',
@@ -425,6 +426,37 @@ describe('PHP translation requests', function()
   later_php('invalid PHP opener', '<?phpX ?>', comment)
   later_php('halted compiler', '<?php __halt_compiler(); $x = ; ?>', comment)
   later_php('halted compiler after XML', xml .. '<?php __halt_compiler(); ?>', comment)
+
+  check('comment marker in a complete nowdoc after XML', {
+    template = true,
+    profiles = php_profiles,
+    lines = { xml, "<rss><?= <<<'TXT'", comment, 'TXT;', '?></rss>' },
+    row = 3,
+    at = 'テスト',
+    targets = { comment = true, string = false },
+  })
+
+  for _, marker in ipairs({ '//', '#' }) do
+    local start = '<rss><?php ' .. marker .. ' テスト'
+    local tail = '<item>ok</item><?php echo 3; ?></rss>'
+    for _, case in ipairs({
+      { 'ordinary close', '?>', 'テスト', 'テスト', 'テスト' },
+      { 'overlapping close', '??>', 'テスト', 'テスト?', 'テスト?' },
+      { 'markup after close', '??>', 'item', nil, 'テスト?' },
+      { 'code after close', '??>', 'echo', nil, 'テスト?' },
+    }) do
+      check('line comment after error ' .. marker .. ' / ' .. case[1], {
+        template = true,
+        profiles = php_profiles,
+        lines = { incomplete, start .. case[2] .. tail },
+        row = 2,
+        at = case[3],
+        hover = case[4],
+        immersive = case[5],
+        targets = { comment = true, string = false },
+      })
+    end
+  end
 
   check('comment before error recovery', {
     lines = { '<?php $x = ;', '// テスト', '?>' },
