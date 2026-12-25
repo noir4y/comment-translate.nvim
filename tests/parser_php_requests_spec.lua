@@ -452,6 +452,25 @@ describe('PHP translation requests', function()
   later_php('halted compiler after XML', xml .. '<?php __halt_compiler(); ?>', comment)
 
   for _, prefix in ipairs({ { 'XML', xml }, { 'error', incomplete }, { 'blank', '' } }) do
+    for _, case in ipairs({
+      { 'question mark', '#??><?php' },
+      { 'repeated question marks', '#????><?php' },
+      { 'block opener', '#?? /*?><?php' },
+      { 'single quote before close', "#?? 'a?><?php" },
+      { 'spaced question marks', '#? ??><?php' },
+      { 'double quote before LF', '#?"', '; $b = "ok"; ' },
+      { 'single quote before LF', "#?? 'a", '; $b = "ok"; ' },
+    }) do
+      check('comment after a shortened hash comment / ' .. case[1] .. ' / ' .. prefix[1], {
+        profiles = php_profiles,
+        lines = { prefix[2], '<?php echo $x ' .. case[2], (case[3] or '') .. '// sample', '?>' },
+        row = 3,
+        at = 'sample',
+        hover = 'sample',
+        immersive = 'sample',
+        targets = { comment = true, string = false },
+      })
+    end
     check('comment in a heredoc interpolation / ' .. prefix[1], {
       profiles = php_profiles,
       lines = { prefix[2], '<?php $s = <<<DOC', '{$obj->f(/* 本文 */)}', 'DOC;', '?>' },
@@ -579,6 +598,20 @@ describe('PHP translation requests', function()
       at = '後',
       hover = '後',
       immersive = { '前?', '後' },
+    })
+  end
+
+  for _, case in ipairs({
+    { 'string', '', '; $b = "// sample";' },
+    { 'markup', '?>markup', '// sample' },
+    { 'halted compiler', '', '; __halt_compiler(); ?><?php // sample' },
+    { 'disabled comment', '?><?php', '// sample', { comment = false, string = true } },
+  }) do
+    check(case[1] .. ' after a shortened hash comment', {
+      lines = { '', "<?php echo $x #?? 'a" .. case[2], case[3], '?>' },
+      row = 3,
+      at = 'sample',
+      targets = case[4] or { comment = true, string = false },
     })
   end
 
