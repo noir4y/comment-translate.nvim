@@ -16,7 +16,11 @@ The installation examples below start with automatic hover off.
 
 - Google, OpenAI, Anthropic, and Gemini receive text remotely.
 - For local translation, use [Ollama](#local-ollama) with its default endpoint.
-  Setting `llm.endpoint` to a remote URL sends requests there.
+- A custom `llm.endpoint` receives your text and, for OpenAI, Anthropic,
+  and Gemini, your API key. Use a trusted HTTPS endpoint.
+- Existing remote HTTP URLs no longer work. Switch to HTTPS. HTTP works
+  only for `localhost`, `127.0.0.1`, and `[::1]` with an optional numeric
+  port and no username or password in the URL.
 - The plugin passes text and API keys to curl through standard input and keeps
   cached translations in memory only.
 

@@ -16,25 +16,6 @@ local function check_module(module_name)
   return ok
 end
 
----@param endpoint string?
----@return boolean
-local function is_loopback_endpoint(endpoint)
-  if not endpoint or utils.trim(endpoint) == '' then
-    return true
-  end
-
-  endpoint = utils.trim(endpoint):lower()
-  local authority = endpoint:match('^https?://([^/?#]*)')
-  if not authority or authority == '' then
-    return false
-  end
-
-  local host_port = authority:match('@([^@]*)$') or authority
-  local host = host_port:match('^(%[[^%]]+%])') or host_port:match('^([^:]*)')
-
-  return host == 'localhost' or host == '127.0.0.1' or host == '[::1]'
-end
-
 ---@return string
 local function get_nvim_version()
   local v = vim.version()
@@ -222,7 +203,10 @@ function M.check()
     and loaded_config.translate_service == 'llm'
     and loaded_config.llm
     and loaded_config.llm.provider == 'ollama'
-    and is_loopback_endpoint(loaded_config.llm.endpoint)
+    and (
+      utils.is_empty(loaded_config.llm.endpoint)
+      or utils.is_loopback_endpoint(loaded_config.llm.endpoint)
+    )
   then
     vim.health.info('Note: Local Ollama translation does not require internet connectivity')
   else

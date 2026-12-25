@@ -40,6 +40,18 @@ function M.is_empty(text)
   return text == nil or text:find('%S') == nil
 end
 
+---@param endpoint string
+---@return boolean
+function M.is_loopback_endpoint(endpoint)
+  local authority = endpoint:lower():match('^https?://([^/?#]+)')
+  if not authority then
+    return false
+  end
+
+  local host = authority:gsub(':%d+$', '')
+  return host == 'localhost' or host == '127.0.0.1' or host == '[::1]'
+end
+
 ---@param lang string
 ---@return string
 function M.normalize_lang_code(lang)
