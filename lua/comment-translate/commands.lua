@@ -135,7 +135,7 @@ function M.hover_translate()
       return
     end
     if result then
-      ui.hover.show(result)
+      ui.hover.show(result, { source_text = text })
     else
       vim.notify('Translation failed', vim.log.levels.ERROR)
     end

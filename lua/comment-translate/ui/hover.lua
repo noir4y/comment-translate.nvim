@@ -16,7 +16,6 @@ local function capture_source()
     bufnr = bufnr,
     same_revision = buffer_revision.capture(bufnr),
     cursor = vim.api.nvim_win_get_cursor(0),
-    generation = manual_generation,
   }
 end
 
@@ -28,15 +27,14 @@ local function same_position(source)
 end
 
 local function is_current(source)
-  return source.generation == manual_generation
-    and vim.api.nvim_get_current_win() == source.winid
-    and same_position(source)
+  return vim.api.nvim_get_current_win() == source.winid and same_position(source)
 end
 
 local function request_guard()
+  local generation = manual_generation
   local source = capture_source()
   return function()
-    return is_current(source)
+    return generation == manual_generation and is_current(source)
   end
 end
 
@@ -45,8 +43,8 @@ function M.begin_manual_request()
   return request_guard()
 end
 
-function M.begin_auto_request()
-  if M.winid() and is_current(hover_source) then
+function M.begin_auto_request(text)
+  if M.winid() and is_current(hover_source) and hover_source.target_hash == vim.fn.sha256(text) then
     return
   end
   return request_guard()
@@ -69,6 +67,7 @@ function M.is_hover_window(winid)
     and winid == hover_winid
     and vim.api.nvim_win_is_valid(winid)
     and vim.api.nvim_win_get_buf(winid) == hover_bufnr
+    and vim.api.nvim_win_get_config(winid).relative ~= ''
 end
 
 local function result_hash(lines)
@@ -90,6 +89,9 @@ end
 
 function M.cancel_pending()
   manual_generation = manual_generation + 1
+  if hover_source then
+    hover_source.target_hash = nil
+  end
 end
 
 local function unchanged(bufnr, tick)
@@ -141,16 +143,21 @@ function M.reposition(args)
   if args.match ~= key and not vim.v.event[key] then
     return
   end
-  if
-    not same_position(source)
-    or vim.fn.screenpos(source.winid, source.cursor[1], source.cursor[2] + 1).row == 0
-  then
-    M.close()
-  elseif unchanged(hover_bufnr, hover_tick) then
-    vim.api.nvim_win_call(source.winid, function()
-      vim.api.nvim_win_set_config(winid, popup_options(source))
-    end)
-  end
+  vim.schedule(function()
+    if not M.is_hover_window(winid) then
+      return
+    end
+    if
+      not same_position(source)
+      or vim.fn.screenpos(source.winid, source.cursor[1], source.cursor[2] + 1).row == 0
+    then
+      M.close()
+    elseif unchanged(hover_bufnr, hover_tick) then
+      vim.api.nvim_win_call(source.winid, function()
+        vim.api.nvim_win_set_config(winid, popup_options(source))
+      end)
+    end
+  end)
 end
 
 ---@param text string
@@ -170,6 +177,8 @@ function M.show(text, opts)
   end
 
   local source = capture_source()
+  source.target_hash = opts.source_text and vim.fn.sha256(opts.source_text)
+  hover_source = source
   hover_bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(hover_bufnr, 0, -1, false, lines)
   local original_tick = vim.api.nvim_buf_get_changedtick(hover_bufnr)
@@ -184,7 +193,6 @@ function M.show(text, opts)
   source.width = width + 2
   source.height = #lines
   source.border = opts.border or 'rounded'
-  hover_source = source
   hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_options(source))
 
   local results = { [result_hash(lines)] = true }

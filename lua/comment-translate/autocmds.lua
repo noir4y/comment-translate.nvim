@@ -116,7 +116,7 @@ function M.setup_hover(config, parser, translate, ui)
               end
               local text, _ = parser.get_text_at_cursor()
               if text then
-                local is_current = ui.hover.begin_auto_request()
+                local is_current = ui.hover.begin_auto_request(text)
                 if not is_current then
                   return
                 end
@@ -128,7 +128,7 @@ function M.setup_hover(config, parser, translate, ui)
                     and hover_timers[bufnr] == timer
                     and is_current()
                   then
-                    ui.hover.show(result)
+                    ui.hover.show(result, { source_text = text })
                   end
                 end)
               else
@@ -326,7 +326,7 @@ function M.show_hover_on_demand()
       return
     end
     if result then
-      refs.ui.hover.show(result)
+      refs.ui.hover.show(result, { source_text = text })
     else
       vim.notify('Translation failed', vim.log.levels.ERROR)
     end

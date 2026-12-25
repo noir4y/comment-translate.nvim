@@ -500,6 +500,15 @@ describe('translation work across setup', function()
     assert.is_true(vim.deep_equal(fields, { option('data-urlencode', 'q=' .. expected) }))
   end
 
+  local function expect_no_resend(event, count)
+    vim.api.nvim_exec_autocmds(event, { buffer = bufnr })
+    vim.wait(50, function()
+      return #jobs > count
+    end, 1)
+    assert.equals(count, #attempts)
+    assert.equals(count, #jobs)
+  end
+
   for _, entry in ipairs({ 'CursorHold', 'CursorHoldI', 'CommentTranslateHover' }) do
     it('keeps an open ' .. entry .. ' beside its source across zz and zt', function()
       local auto = entry ~= 'CommentTranslateHover'
@@ -530,13 +539,8 @@ describe('translation work across setup', function()
         positions[keys] = vim.api.nvim_win_get_position(float)
         assert.equals(row, positions[keys][1])
         if auto then
-          vim.api.nvim_exec_autocmds(entry, { buffer = bufnr })
-          vim.wait(50, function()
-            return #jobs > 1
-          end, 1)
+          expect_no_resend(entry, 1)
         end
-        assert.equals(1, #attempts)
-        assert.equals(1, #jobs)
       end
 
       scroll('<C-e>')
@@ -570,16 +574,37 @@ describe('translation work across setup', function()
       end
       expect_request(2, 'fixture')
       scroll('zz')
-      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
-      vim.wait(50, function()
-        return #jobs > 2
-      end, 1)
-      assert.equals(2, #attempts)
-      assert.equals(2, #jobs)
+      expect_no_resend('CursorHold', 2)
       finish(2, 'manual')
       assert.is_true(vim.api.nvim_buf_get_lines(hover.bufnr(), 0, 1, false)[1] == 'manual')
+      expect_no_resend('CursorHold', 2)
     end)
   end
+
+  it('allows automatic hover at the same position after changing languages', function()
+    plugin.setup({ target_language = 'ja', hover = { delay = 1 }, cache = { enabled = false } })
+    vim.cmd.CommentTranslateHover()
+    expect_request(1, '日本語')
+    finish(1)
+    plugin.setup({ target_language = 'fr', hover = { delay = 1 }, cache = { enabled = false } })
+    assert.is_not_nil(hover.winid())
+    vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+    expect_request(2, '日本語')
+    assert.is_true(jobs[2].opts.writer:find('&tl=fr&', 1, true) ~= nil)
+  end)
+
+  it('ignores a queued scroll after a new popup has opened', function()
+    plugin.setup(ollama(false))
+    local source = prepare_scroll()
+    hover.show('first')
+    vim.api.nvim_win_set_cursor(source, { 990, 5 })
+    vim.api.nvim_exec_autocmds('WinScrolled', { pattern = tostring(source) })
+    hover.show('second')
+    local replacement = hover.winid()
+    flush()
+    assert.equals(replacement, hover.winid())
+    assert.is_true(vim.api.nvim_win_is_valid(replacement))
+  end)
 
   it('translates a different target at the same position after a filetype change', function()
     plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })

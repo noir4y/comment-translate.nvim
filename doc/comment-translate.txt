@@ -183,10 +183,12 @@ USAGE                                                *comment-translate-usage*
 
 Hover translation ~
 Automatic hover can send the detected text after CursorHold or CursorHoldI.
-Pausing again at the same position while the same translation is open
-does not send another request. Use |:CommentTranslateHover| to request it
-again. Turning off automatic hover cancels pending timers and suppresses
-late results. Requests already sent can finish.
+While the popup is open, pausing at the same position skips a duplicate
+request, even during a manual refresh. Use |:CommentTranslateHover| to
+request the translation again. If a filetype change selects different
+text or you call setup() again, the next pause can send a new request.
+Turning off automatic hover cancels pending timers and suppresses late
+results. Requests already sent can finish.
 
 Both automatic and manual hover require the original window, buffer, and
 cursor position when the result arrives. An edit, reload, or newer manual
@@ -197,8 +199,8 @@ When you scroll with the cursor on the same character, the open popup
 follows it without requesting another translation or taking focus. It
 can overlap adjacent splits. If the source scrolls out of view, the
 plugin closes the popup. It leaves the window alone if you edit the
-popup or switch it to another buffer. Formatting by a Markdown FileType
-handler still lets the plugin close the popup.
+popup, switch it to another buffer, or turn it into a regular split.
+The plugin can close a popup formatted by a Markdown FileType handler.
 
 Immersive translation ~
 Immersive mode displays translations beside detected comments as virtual
