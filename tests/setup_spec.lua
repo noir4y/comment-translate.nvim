@@ -252,6 +252,76 @@ describe('translation work across setup', function()
       assert.equals(0, #jobs)
     end)
 
+    it('honors an immersive stop during a rejected setup', function()
+      local settings = ollama(true)
+      settings.target_language = 'ja'
+      plugin.setup(settings)
+      expect_llm(1, 'http://localhost:11434/api/chat')
+      vim.notify = function(_, level)
+        if level == vim.log.levels.WARN then
+          vim.cmd.CommentTranslateToggle()
+          finish(1)
+          plugin.setup({ hover = { delay = 'invalid' } })
+        end
+      end
+      assert.has_error(function()
+        plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+      end)
+      flush()
+      assert.is_false(commands.is_immersive_globally_enabled())
+      assert.equals(0, marks(bufnr))
+      expect_llm(1, 'http://localhost:11434/api/chat')
+    end)
+
+    for _, phase in ipairs({ 'before dispatch', 'before display', 'unchanged' }) do
+      it('checks the automatic hover source after a rejected setup (' .. phase .. ')', function()
+        local settings = ollama(false)
+        settings.hover = { delay = 1 }
+        settings.target_language = 'ja'
+        plugin.setup(settings)
+        if phase == 'before dispatch' then
+          vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { 'local x = 1' })
+        end
+        vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+        if phase ~= 'before dispatch' then
+          assert.is_true(vim.wait(1000, function()
+            return #jobs > 0
+          end))
+          expect_llm(1, 'http://localhost:11434/api/chat')
+        end
+        vim.notify = function(_, level)
+          if level == vim.log.levels.WARN then
+            if phase == 'before dispatch' then
+              vim.wait(50, function()
+                return #attempts > 0
+              end)
+              vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { '-- 日本語' })
+            else
+              finish(1)
+              if phase == 'before display' then
+                vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { 'local x = 1' })
+              end
+            end
+            plugin.setup({ hover = { delay = 'invalid' } })
+          end
+        end
+        assert.has_error(function()
+          plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+        end)
+        if phase == 'before display' then
+          vim.cmd.CommentTranslateHover()
+        end
+        flush()
+        if phase == 'before dispatch' then
+          assert.equals(0, #attempts)
+          assert.equals(0, #jobs)
+        else
+          expect_llm(1, 'http://localhost:11434/api/chat')
+          assert.equals(phase == 'unchanged', hover.winid() ~= nil)
+        end
+      end)
+    end
+
     it('keeps translation stopped when a warning triggers an invalid setup', function()
       on_entry_during_notice(vim.log.levels.WARN, function()
         local settings = ollama(true)
