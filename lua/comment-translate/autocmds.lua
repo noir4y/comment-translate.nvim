@@ -75,6 +75,11 @@ function M.setup_hover(config, parser, translate, ui)
   manual_hover_refs.translate = translate
   manual_hover_refs.ui = ui
 
+  vim.api.nvim_create_autocmd('WinScrolled', {
+    group = hover_group,
+    callback = ui.hover.reposition,
+  })
+
   local settings = config.config
   if not settings.hover.enabled then
     return
@@ -111,12 +116,17 @@ function M.setup_hover(config, parser, translate, ui)
               end
               local text, _ = parser.get_text_at_cursor()
               if text then
+                local is_current = ui.hover.begin_auto_request()
+                if not is_current then
+                  return
+                end
                 translate.translate(text, nil, nil, function(result)
                   if
                     result
                     and config.config.hover.enabled
                     and config.config.hover.auto
                     and hover_timers[bufnr] == timer
+                    and is_current()
                   then
                     ui.hover.show(result)
                   end

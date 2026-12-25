@@ -174,6 +174,8 @@ describe('timer_cleanup', function()
 
     ui = {
       hover = {
+        reposition = function() end,
+        begin_auto_request = require('comment-translate.ui.hover').begin_auto_request,
         show = function(text)
           hover_state.last_show_text = text
           table.insert(hover_state.shown, text)

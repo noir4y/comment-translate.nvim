@@ -466,6 +466,17 @@ describe('translation work across setup', function()
     assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
   end)
 
+  local function prepare_scroll()
+    local source = vim.api.nvim_get_current_win()
+    local lines = vim.fn['repeat']({ '' }, 1000)
+    lines[990] = '-- fixture'
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    vim.api.nvim_win_set_cursor(source, { 990, 4 })
+    vim.fn.winrestview({ topline = 990 - vim.api.nvim_win_get_height(source) + 3 })
+    vim.cmd('redraw!')
+    return source
+  end
+
   local function scroll(keys)
     local source = vim.api.nvim_get_current_win()
     vim.cmd('normal! ' .. vim.api.nvim_replace_termcodes(keys, true, false, true))
@@ -474,18 +485,20 @@ describe('translation work across setup', function()
     vim.cmd('redraw!')
   end
 
+  local function expect_request(index, expected)
+    assert.is_true(vim.wait(1000, function()
+      return #jobs == index
+    end))
+    assert.equals(index, #attempts)
+    assert.is_true(attempts[index] == expected)
+    assert.is_true(jobs[index].opts.writer:match('data%-urlencode = "q=(.-)"') == expected)
+  end
+
   for _, entry in ipairs({ 'CursorHold', 'CursorHoldI', 'CommentTranslateHover' }) do
     it('keeps an open ' .. entry .. ' beside its source across zz and zt', function()
       local auto = entry ~= 'CommentTranslateHover'
       plugin.setup({ hover = { enabled = auto, delay = 1 }, cache = { enabled = false } })
-      local source = vim.api.nvim_get_current_win()
-      local lines = vim.fn['repeat']({ '' }, 1000)
-      lines[990] = '-- fixture'
-      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-      vim.api.nvim_win_set_cursor(source, { 990, 4 })
-      vim.fn.winrestview({ topline = 990 - vim.api.nvim_win_get_height(source) + 3 })
-      vim.cmd('redraw!')
-
+      local source = prepare_scroll()
       local result = entry == 'CursorHoldI' and 'a\nb\nc\nd' or 'ok'
       local function open(index)
         if auto and index == 1 then
@@ -493,11 +506,7 @@ describe('translation work across setup', function()
         else
           vim.cmd.CommentTranslateHover()
         end
-        assert.is_true(vim.wait(1000, function()
-          return #jobs == index
-        end))
-        assert.is_true(attempts[index] == 'fixture')
-        assert.is_true(jobs[index].opts.writer:match('data%-urlencode = "q=(.-)"') == 'fixture')
+        expect_request(index, 'fixture')
         finish(index, result)
         vim.cmd('redraw!')
       end
@@ -541,10 +550,26 @@ describe('translation work across setup', function()
     end)
   end
 
+  it('allows a fresh hover after the source changes while a request is pending', function()
+    plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
+    vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+    expect_request(1, '日本語')
+    vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { '-- changed' })
+    vim.api.nvim_win_set_cursor(0, { 1, 3 })
+    finish(1)
+    assert.is_nil(hover.winid())
+    vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+    expect_request(2, 'changed')
+    finish(2)
+    assert.is_not_nil(hover.winid())
+    vim.cmd.CommentTranslateHover()
+    expect_request(3, 'changed')
+  end)
+
   for _, action in ipairs({ 'edited', 'repurposed' }) do
-    it('leaves a user-' .. action .. ' popup alone when scrolling', function()
+    it('leaves the popup alone after the user ' .. action .. ' it', function()
       plugin.setup(ollama(false))
-      vim.api.nvim_buf_set_lines(bufnr, 1, -1, false, vim.fn['repeat']({ '' }, 100))
+      local source = prepare_scroll()
       hover.show('popup')
       local float = hover.winid()
       other = hover.bufnr()
@@ -553,8 +578,12 @@ describe('translation work across setup', function()
         vim.api.nvim_win_set_buf(float, other)
       end
       vim.api.nvim_buf_set_lines(other, 0, -1, false, { 'edited' })
+      vim.cmd('redraw!')
+      local pos = vim.api.nvim_win_get_position(float)
+      scroll('zt')
+      assert.same(pos, vim.api.nvim_win_get_position(float))
       scroll('<C-e>')
-      assert.equals(0, vim.fn.screenpos(0, 1, 4).row)
+      assert.equals(0, vim.fn.screenpos(source, 990, 5).row)
       assert.equals(other, vim.api.nvim_win_get_buf(float))
       assert.is_true(vim.api.nvim_buf_get_lines(other, 0, -1, false)[1] == 'edited')
       vim.api.nvim_win_close(float, false)
