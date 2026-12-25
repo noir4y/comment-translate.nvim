@@ -1000,7 +1000,7 @@ end
 local function get_target_text(node, bufnr, injected, php_comment)
   local text = vim.treesitter.get_node_text(node, bufnr)
   if php_comment then
-    return php.comment(text)
+    return php.comment(text, true)
   end
   local slash_comment = node:type() == 'single_line_comment' or node:type() == 'js_comment'
   -- Restored comment forms need node-bounded cleaning even in the host tree.
@@ -1360,7 +1360,7 @@ function M.get_text_at_position(bufnr, row, col)
         return nil, nil, true
       end
       if target:type() ~= 'text' then
-        if not php.ownership(tree, bufnr)(target) then
+        if not php.ownership(tree, bufnr)(target, row, col) then
           return nil, nil, true
         end
       elseif injected then

@@ -484,6 +484,20 @@ describe('PHP translation requests', function()
     at = '非対象',
     immersive = '本文?',
   })
+  check('another PHP block after an overlapping close', {
+    template = true,
+    profiles = php_profiles,
+    flows = { 'CursorHold', 'CursorHoldI', 'manual', 'command' },
+    lines = {
+      '<?php $x = 32; ?>',
+      '<rss><?php // 本文??><item>ok</item><?php echo 3; ?></rss>',
+      '<?php // 次',
+      '?>',
+    },
+    row = 3,
+    at = '次',
+    hover = '次',
+  })
   later_php(
     'close in a block comment',
     incomplete,

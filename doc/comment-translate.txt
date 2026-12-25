@@ -305,9 +305,10 @@ and nested strings use the nearest string node. The plugin skips incomplete
 or erroneous string nodes.
 
 After a leading XML declaration or a PHP syntax error, hover and immersive
-mode can resume in a later PHP block if the plugin can verify the boundary.
-An opening tag alone is insufficient because it can appear inside an
-unfinished string or comment.
+mode can resume in a later PHP block. The plugin skips a target if it
+cannot verify the block boundary, the target type, or the extent of the
+text. In a PHP line comment (`//` or `#`), the first `?>` ends the comment.
+For example, in `??>` only the first question mark belongs to the comment.
 
 In PHP templates, hover skips JavaScript identifiers, HTML tags, and HTML
 attributes. In simple, complete markup, hover can translate HTML text or

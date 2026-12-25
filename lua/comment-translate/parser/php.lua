@@ -170,11 +170,52 @@ local function can_resume(bufnr, opener, row, col)
   return rest:match('^%s*$') ~= nil
 end
 
+-- An earlier parse error can turn a later nowdoc into strings and comments.
+local function recovered_targets(bufnr, regions)
+  local parser =
+    require('vim.treesitter.languagetree').new(bufnr, 'php', { injections = { php = '' } })
+  parser:set_included_regions(regions)
+  local query = vim.treesitter.query.parse(
+    'php',
+    [[
+    [(comment) (string) (string_content) (encapsed_string)
+     (heredoc_body) (nowdoc_body) (nowdoc_string) (ERROR)] @target
+  ]]
+  )
+  local targets = {}
+  for _, tree in pairs(parser:parse(true)) do
+    for _, node in query:iter_captures(tree:root(), bufnr) do
+      if node:has_error() then
+        break
+      end
+      targets[select(3, node:start())] = { node:type(), select(3, node:end_()) }
+    end
+  end
+  return targets
+end
+
+-- The grammar can consume the first two question marks in ??> together.
+local function line_close(raw)
+  if raw:sub(1, 2) == '//' or raw:sub(1, 1) == '#' then
+    return raw:find('?>', 1, true)
+  end
+end
+
 local function php_ranges(tree, bufnr)
   local spans, opener, current, transition = {}
+  local regions, restart = {}
   local error_end = 0
   local root = tree:root()
-  local pattern = '[(php_tag) (text_interpolation) (ERROR)] @boundary'
+  local function restart_at(row, col)
+    local previous = regions[#regions]
+    if previous then
+      previous[1][3], previous[1][4] = row, col
+    end
+    local er, ec = root:end_()
+    table.insert(regions, { { row, col, er, ec } })
+  end
+
+  local pattern = '[(php_tag) (text_interpolation) (comment) (ERROR)] @boundary'
   if root:has_error() then
     -- A missing closing delimiter can mark a literal erroneous without an ERROR node.
     pattern = pattern
@@ -189,7 +230,11 @@ local function php_ranges(tree, bufnr)
     local kind, failed = mark:type(), mark:has_error()
     local halt = kind == 'name'
       and vim.treesitter.get_node_text(mark, bufnr):lower() == '__halt_compiler'
-    if current and (kind == 'php_tag' or kind == 'text_interpolation' or failed or halt) then
+    if
+      current
+      and not current[3]
+      and (kind == 'php_tag' or kind == 'text_interpolation' or failed or halt)
+    then
       current[3], current[4] = row, col
     end
     if kind == 'php_tag' then
@@ -198,7 +243,10 @@ local function php_ranges(tree, bufnr)
       end
       opener = mark
       if M.valid_tag(mark, bufnr, true) then
-        current = { row, col }
+        if restart then
+          restart_at(row, col)
+        end
+        current = { row, col, recovered = #regions > 0 }
         table.insert(spans, current)
       end
     elseif kind == 'text_interpolation' then
@@ -210,7 +258,15 @@ local function php_ranges(tree, bufnr)
       then
         break
       end
+      restart = not current
       transition, opener, current = mark, nil, nil
+    elseif kind == 'comment' and current and not current[3] then
+      local close = line_close(vim.treesitter.get_node_text(mark, bufnr))
+      if close then
+        current[3], current[4] = row, col + close - 1
+        current.parse_end = byte + close + 1
+        restart_at(row, current[4] + 2)
+      end
     elseif halt or failed then
       if not opener or halt then
         break
@@ -218,6 +274,10 @@ local function php_ranges(tree, bufnr)
       error_end = math.max(error_end, select(3, mark:end_()))
       current = nil
     end
+  end
+  if #regions > 0 then
+    local ok, targets = pcall(recovered_targets, bufnr, regions)
+    return spans, ok and targets or {}
   end
   return spans
 end
@@ -227,11 +287,24 @@ function M.ownership(tree, bufnr)
   local id, tick = buffer_version(bufnr)
   local cached = boundaries[tree]
   if not cached or cached.bufnr ~= id or cached.tick ~= tick then
-    cached = { bufnr = id, tick = tick, spans = php_ranges(tree, id) }
+    local spans, targets = php_ranges(tree, id)
+    cached = { bufnr = id, tick = tick, spans = spans, targets = targets }
     boundaries[tree] = cached
   end
-  return function(node)
-    return span_at(cached.spans, node:start()) ~= nil
+  return function(node, row, col)
+    local sr, sc, byte = node:start()
+    local span = span_at(cached.spans, sr, sc)
+    if not span or (row and span_at(cached.spans, row, col) ~= span) then
+      return false
+    end
+    if span.recovered then
+      local target = cached.targets[byte]
+      local _, _, last = node:end_()
+      return target
+        and target[1] == node:type()
+        and target[2] == math.min(last, span.parse_end or last)
+    end
+    return true
   end
 end
 
@@ -265,7 +338,11 @@ local function trim(body)
 end
 
 -- Remove exactly one delimiter pair, independent of the host commentstring.
-function M.comment(raw)
+function M.comment(raw, is_php)
+  local close = is_php and line_close(raw)
+  if close then
+    raw = raw:sub(1, close - 1)
+  end
   local body = raw:match('^//(.*)$')
     or raw:match('^#(.*)$')
     or raw:match('^/%*(.*)%*/$')
