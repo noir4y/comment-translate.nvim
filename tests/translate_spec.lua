@@ -101,6 +101,17 @@ describe('backend cache isolation', function()
     package.loaded['plenary.job'] = original_job
   end)
 
+  it('blocks service overrides while the active destination is invalid', function()
+    config.setup({
+      translate_service = 'llm',
+      llm = { provider = 'invalid-provider', api_key = 'fixture-key' },
+      cache = { enabled = false },
+    })
+    assert.is_nil(await_request('google'))
+    assert.is_nil(await_request('llm'))
+    assert.equals(0, #jobs)
+  end)
+
   it('separates per-call services and reuses matching entries', function()
     assert.equals('result-1', await_request('google'))
     assert.equals('result-2', await_request('llm'))

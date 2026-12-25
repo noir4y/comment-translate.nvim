@@ -91,6 +91,116 @@ describe('translation work across setup', function()
     package.loaded['plenary.job'] = original_job
   end)
 
+  describe('translation destinations', function()
+    local original_key, original_notify
+
+    before_each(function()
+      original_key, original_notify = vim.env.OPENAI_API_KEY, vim.notify
+      vim.env.OPENAI_API_KEY = 'fixture-key'
+      vim.notify = function() end
+    end)
+
+    after_each(function()
+      vim.env.OPENAI_API_KEY, vim.notify = original_key, original_notify
+    end)
+
+    it('keeps Google available with an unused unsupported provider', function()
+      plugin.setup({ llm = { provider = 'olama' }, cache = { enabled = false } })
+      vim.cmd.CommentTranslateHover()
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+      assert.is_true(attempts[1] == '日本語')
+      local writer = jobs[1].opts.writer
+      assert.is_true(writer:find('https://translate.googleapis.com/', 1, true) ~= nil)
+      assert.is_true(writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+    end)
+
+    it('does not leave the previous destination active for non-string choices', function()
+      plugin.setup(ollama(false))
+      plugin.setup({ translate_service = false, cache = { enabled = false } })
+      vim.cmd.CommentTranslateHover()
+      plugin.setup(ollama(false))
+      plugin.setup({
+        translate_service = 'llm',
+        llm = { provider = false },
+        cache = { enabled = false },
+      })
+      vim.cmd.CommentTranslateHover()
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+    end)
+
+    for _, field in ipairs({ 'translate_service', 'llm.provider' }) do
+      local function invalid()
+        local settings = ollama(true)
+        settings.hover = { delay = 1 }
+        if field == 'translate_service' then
+          settings.translate_service = 'llmm'
+        else
+          settings.llm.provider = 'olama'
+        end
+        return settings
+      end
+
+      it('blocks automatic and manual requests with an unsupported ' .. field, function()
+        plugin.setup(invalid())
+        for _, event in ipairs({ 'CursorHold', 'CursorHoldI' }) do
+          vim.api.nvim_exec_autocmds(event, { buffer = bufnr })
+          vim.wait(50, function()
+            return #attempts > 0
+          end)
+        end
+        vim.cmd.CommentTranslateHover()
+        commands.hover_translate_on_demand()
+        vim.cmd('normal! viw')
+        commands.replace_selection()
+        vim.cmd('normal! \27')
+        vim.cmd.CommentTranslateUpdate()
+        vim.cmd.CommentTranslateToggle()
+        vim.cmd.CommentTranslateToggle()
+        other = buffer()
+        vim.api.nvim_exec_autocmds('BufWritePost', { buffer = other })
+        flush()
+        assert.equals(0, #attempts)
+        assert.equals(0, #jobs)
+      end)
+
+      it('cancels pending work on invalid ' .. field .. ' and resumes on valid setup', function()
+        plugin.setup({
+          immersive = { enabled = true },
+          hover = { delay = 1 },
+          cache = { enabled = false },
+        })
+        assert.equals(1, #attempts)
+        assert.equals(1, #jobs)
+        assert.is_true(attempts[1] == '日本語')
+        assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+        vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+        plugin.setup(invalid())
+        finish(1)
+        vim.wait(50, function()
+          return #attempts > 1
+        end)
+        assert.equals(1, #attempts)
+        assert.equals(1, #jobs)
+        assert.equals(0, marks(bufnr))
+
+        local settings = ollama(true)
+        settings.target_language = 'ja'
+        plugin.setup(settings)
+        assert.equals(2, #attempts)
+        assert.equals(2, #jobs)
+        assert.is_true(attempts[2] == '日本語')
+        local writer = jobs[2].opts.writer
+        assert.is_true(writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
+        local body = vim.json.decode(vim.json.decode(writer:match('data%-raw = ([^\n]+)')))
+        local prompt =
+          'Translate the following text from auto to ja. Return only translated text.\n\n日本語'
+        assert.is_true(body.messages[2].content == prompt)
+      end)
+    end
+  end)
+
   for _, service in ipairs({ 'google', 'ollama' }) do
     it('keeps a late ' .. service .. ' response out of the new cache', function()
       local settings = service == 'ollama' and ollama(false) or {}

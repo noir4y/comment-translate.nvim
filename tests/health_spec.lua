@@ -216,6 +216,14 @@ describe('health', function()
     )
   end)
 
+  it('reports an unsupported provider without displaying it or asking for a key', function()
+    config.setup({ translate_service = 'llm', llm = { provider = 'invalid-provider' } })
+    health.check()
+    assert.is_true(contains_message(captured.error, 'llm%.provider'))
+    assert.is_false(contains_message(captured.error, 'API key is missing'))
+    assert.is_false(contains_message(captured.info, 'invalid%-provider'))
+  end)
+
   it('should report missing api key for llm openai provider', function()
     config.setup({
       translate_service = 'llm',

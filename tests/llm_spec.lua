@@ -373,11 +373,12 @@ describe('translate.llm', function()
     )
   end)
 
-  it('should fallback unsupported provider to openai and fail without api key', function()
-    set_env('OPENAI_API_KEY', nil)
+  it('rejects a direct request to an unsupported provider even with an OpenAI key', function()
     config.setup({
+      cache = { enabled = false },
       llm = {
         provider = 'invalid-provider',
+        api_key = 'fixture-key',
       },
     })
 
@@ -387,8 +388,7 @@ describe('translate.llm', function()
 
     assert.is_nil(result)
     assert.equals(0, job_state.new_calls)
-    assert.matches("unsupported llm.provider 'invalid%-provider'", notify_messages[1].msg)
-    assert.matches('API key is missing for provider openai', notify_messages[2].msg)
+    assert.is_true(notify_messages[1].msg:find('llm.provider', 1, true) ~= nil)
   end)
 
   it('should fail when api key is missing for non-ollama provider', function()
