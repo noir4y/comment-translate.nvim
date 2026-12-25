@@ -93,6 +93,7 @@ disable a mapping, see `:help comment-translate-keymaps`.
 
 - Hover uses `targets.comment` and `targets.string`. Both default to `true`.
   Automatic hover can send text after `CursorHold` or `CursorHoldI`.
+  Editing or reloading the buffer cancels a pending hover.
 - Immersive mode translates comments only. It starts in the current buffer
   and can send comments as you enter or save other buffers.
 - Visual replacement sends the selection independently of the target settings.

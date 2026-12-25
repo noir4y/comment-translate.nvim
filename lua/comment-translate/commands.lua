@@ -294,13 +294,13 @@ function M.disable_immersive_globally()
 end
 
 function M.toggle_immersive(bufnr)
-  if config.translation_error() then
-    return
-  end
   bufnr = normalize_bufnr(bufnr)
   local state = get_state(bufnr)
 
   if not immersive_global_enabled and not state.enabled then
+    if config.translation_error() then
+      return
+    end
     immersive_global_enabled = true
     M.enable_immersive(bufnr)
     vim.notify('Immersive translation enabled (globally)', vim.log.levels.INFO)
