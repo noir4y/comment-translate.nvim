@@ -2,6 +2,7 @@
 ---@class TranslationCache
 
 local M = {}
+local content_hash = require('comment-translate.utils').content_hash
 
 ---@type table<string, string>
 local cache = {}
@@ -18,16 +19,14 @@ local lru_keys = {}
 ---@return string
 local function make_key(text, target_lang, source_lang, namespace)
   source_lang = source_lang or 'auto'
-  -- Hash the text to avoid collisions from delimiter characters in the original text
-  local text_hash = vim.fn.sha256(text)
-  return string.format('%s|%s|%s|%s', namespace or '', text_hash, source_lang, target_lang)
+  return string.format('%s|%s|%s|%s', namespace or '', content_hash(text), source_lang, target_lang)
 end
 
 ---Hash a fixed-order list of effective backend settings; never include credentials.
 ---@param settings string[]
 ---@return string
 function M.namespace(settings)
-  return vim.fn.sha256(vim.fn.json_encode(settings))
+  return content_hash(settings)
 end
 
 ---@param key string

@@ -75,6 +75,14 @@ describe('cache', function()
       assert.equals('translated', result)
     end)
 
+    it('distinguishes bytes after NUL and escaped text in a cache key', function()
+      local text = 'left' .. string.char(0) .. 'right'
+      cache.set(text, 'translated', 'ja')
+      assert.is_true(cache.get(text, 'ja') == 'translated')
+      assert.is_nil(cache.get('left' .. string.char(0) .. 'other', 'ja'))
+      assert.is_nil(cache.get('left\\u0000right', 'ja'))
+    end)
+
     it('should update existing entry', function()
       cache.set('hello', 'v1', 'ja')
       cache.set('hello', 'v2', 'ja')

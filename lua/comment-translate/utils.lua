@@ -1,5 +1,11 @@
 local M = {}
 
+---@param value string|string[]
+---@return string
+function M.content_hash(value)
+  return vim.fn.sha256(vim.json.encode(value))
+end
+
 ---@param text string
 ---@return string
 function M.trim(text)

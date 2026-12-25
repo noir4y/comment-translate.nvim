@@ -1,6 +1,7 @@
 local M = {}
 
 local buffer_revision = require('comment-translate.buffer_revision')
+local content_hash = require('comment-translate.utils').content_hash
 
 local hover_bufnr = nil
 local hover_winid = nil
@@ -44,7 +45,7 @@ function M.begin_manual_request()
 end
 
 function M.begin_auto_request(text)
-  if M.winid() and is_current(hover_source) and hover_source.target_hash == vim.fn.sha256(text) then
+  if M.winid() and is_current(hover_source) and hover_source.target_hash == content_hash(text) then
     M.reposition()
     return
   end
@@ -74,10 +75,6 @@ function M.is_hover_window(winid)
   return winid == hover_winid and is_popup(winid, hover_bufnr)
 end
 
-local function result_hash(lines)
-  return vim.fn.sha256(vim.json.encode(lines))
-end
-
 function M.is_hover_buffer(bufnr)
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
     return false
@@ -90,7 +87,7 @@ function M.is_hover_buffer(bufnr)
     return false
   end
   return is_popup(results.winid, bufnr)
-    or results[result_hash(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))] == true
+    or results[content_hash(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))] == true
 end
 
 function M.cancel_pending()
@@ -185,7 +182,7 @@ function M.show(text, opts)
   elseif not is_current(source) then
     return
   elseif opts.source_text then
-    source.target_hash = vim.fn.sha256(opts.source_text)
+    source.target_hash = content_hash(opts.source_text)
   end
 
   local lines = vim.split(text, '\n')
@@ -210,10 +207,10 @@ function M.show(text, opts)
   source.border = opts.border or 'rounded'
   hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_options(source))
 
-  local results = { winid = hover_winid, [result_hash(lines)] = true }
+  local results = { winid = hover_winid, [content_hash(lines)] = true }
   if vim.api.nvim_buf_get_changedtick(hover_bufnr) ~= original_tick then
     local formatted = vim.api.nvim_buf_get_lines(hover_bufnr, 0, -1, false)
-    results[result_hash(formatted)] = true
+    results[content_hash(formatted)] = true
   end
   vim.b[hover_bufnr].comment_translate_results = results
 

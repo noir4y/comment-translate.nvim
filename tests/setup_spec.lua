@@ -1187,6 +1187,33 @@ describe('translation work across setup', function()
     end)
   end
 
+  for _, cached in ipairs({ false, true }) do
+    it('displays and repositions a target containing NUL, cache=' .. tostring(cached), function()
+      plugin.setup({ hover = { delay = 1 }, cache = { enabled = cached } })
+      local text = 'left' .. string.char(0) .. 'right'
+      vim.bo[bufnr].filetype = 'gitconfig'
+      vim.bo[bufnr].commentstring = '# %s'
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { '# ' .. text })
+      vim.api.nvim_win_set_cursor(0, { 1, 2 })
+      vim.cmd.CommentTranslateHover()
+      expect_request(1, text)
+      finish(1)
+      vim.cmd('redraw!')
+      local popup = hover.winid()
+      assert.is_not_nil(popup)
+      local before = vim.api.nvim_win_get_position(popup)[2]
+      local numbered = vim.wo.number
+      vim.wo.number = not numbered
+      vim.cmd('redraw!')
+      expect_no_resend('CursorHold', 1)
+      vim.cmd('redraw!')
+      local after = vim.api.nvim_win_get_position(popup)[2]
+      vim.wo.number = numbered
+      assert.equals(popup, hover.winid())
+      assert.are_not.equal(before, after)
+    end)
+  end
+
   it('allows automatic hover at the same position after changing languages', function()
     plugin.setup({ target_language = 'ja', hover = { delay = 1 }, cache = { enabled = false } })
     vim.cmd.CommentTranslateHover()
