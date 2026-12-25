@@ -3,13 +3,6 @@ local cache = require('comment-translate.translate.cache')
 local curl_config = require('comment-translate.translate.curl_config')
 local utils = require('comment-translate.utils')
 
-local SUPPORTED_PROVIDERS = {
-  openai = true,
-  anthropic = true,
-  gemini = true,
-  ollama = true,
-}
-
 ---@return boolean, table?
 local function get_plenary_job()
   local ok, Job = pcall(require, 'plenary.job')
@@ -280,9 +273,18 @@ function M.translate(text, target_lang, source_lang, callback)
   end
 
   local config = require('comment-translate.config')
+  local err = config.translation_error('llm')
+  if err then
+    vim.schedule(function()
+      vim.notify('comment-translate: ' .. err, vim.log.levels.ERROR)
+      callback(nil)
+    end)
+    return
+  end
+
   local settings = config.config
   local llm_config = settings.llm
-  local provider = llm_config.provider or 'openai'
+  local provider = llm_config.provider
   local model = llm_config.model
   local endpoint = resolve_endpoint(provider, llm_config)
   local system_prompt = llm_config.system_prompt
@@ -307,17 +309,6 @@ function M.translate(text, target_lang, source_lang, callback)
 
   if #text > settings.max_length then
     vim.schedule(function()
-      callback(nil)
-    end)
-    return
-  end
-
-  if not SUPPORTED_PROVIDERS[provider] then
-    vim.schedule(function()
-      vim.notify(
-        'comment-translate: Unsupported LLM provider: ' .. tostring(provider),
-        vim.log.levels.ERROR
-      )
       callback(nil)
     end)
     return

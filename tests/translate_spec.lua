@@ -34,7 +34,7 @@ describe('translate', function()
 end)
 
 describe('backend cache isolation', function()
-  local config, translate, original_job
+  local config, translate, original_job, original_notify
   local jobs
   local function await_request(service, target, source)
     local done, value = false, nil
@@ -64,6 +64,7 @@ describe('backend cache isolation', function()
     })
     translate = require('comment-translate.translate')
     original_job = package.loaded['plenary.job']
+    original_notify = vim.notify
     jobs = {}
     package.loaded['plenary.job'] = {
       new = function(_, opts)
@@ -99,9 +100,11 @@ describe('backend cache isolation', function()
 
   after_each(function()
     package.loaded['plenary.job'] = original_job
+    vim.notify = original_notify
   end)
 
   it('blocks service overrides while the active destination is invalid', function()
+    vim.notify = function() end
     config.setup({
       translate_service = 'llm',
       llm = { provider = 'invalid-provider', api_key = 'fixture-key' },

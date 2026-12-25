@@ -31,6 +31,14 @@ function M.translate(text, target_lang, source_lang, callback)
     error('callback is required')
   end
 
+  local config = require('comment-translate.config')
+  if config.translation_error() then
+    vim.schedule(function()
+      callback(nil)
+    end)
+    return
+  end
+
   target_lang = utils.normalize_lang_code(target_lang)
   source_lang = utils.normalize_lang_code(source_lang or 'auto')
   local namespace = cache.namespace({ 'google' })
@@ -49,7 +57,6 @@ function M.translate(text, target_lang, source_lang, callback)
     return
   end
 
-  local config = require('comment-translate.config')
   local settings = config.config
   if #text > settings.max_length then
     vim.schedule(function()

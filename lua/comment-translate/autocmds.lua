@@ -110,6 +110,9 @@ function M.setup_hover(config, parser, translate, ui)
                 return
               end
               local text, _ = parser.get_text_at_cursor()
+              if settings ~= config.config then
+                return
+              end
               if text then
                 translate.translate(text, nil, nil, function(result)
                   if
@@ -306,6 +309,9 @@ function M.show_hover_on_demand()
 
   local is_current = refs.ui.hover.begin_manual_request()
   local text, _ = refs.parser.get_text_at_cursor()
+  if refs.config.translation_error() or not is_current() then
+    return
+  end
   if not text then
     vim.notify('No comment or string found', vim.log.levels.INFO)
     return

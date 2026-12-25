@@ -67,7 +67,8 @@ See |comment-translate-reconfigure| before changing services.
     locale's language or 'en' if the plugin cannot determine it.
 
 *comment-translate.translate_service*
-    'google' (default) or 'llm'. An unsupported value falls back to Google.
+    'google' (default) or 'llm'. An unsupported value stops translation.
+    See |comment-translate-reconfigure|.
 
 *comment-translate.max_length*
     Maximum source text per request in bytes. Default 5000. The plugin skips
@@ -110,7 +111,8 @@ These options apply when `translate_service = 'llm'`.
 
 *comment-translate.llm.provider*
     'openai' (default), 'anthropic', 'gemini', or 'ollama'. An unsupported
-    provider falls back to 'openai'.
+    provider stops translation when you select 'llm'. Google ignores this
+    option. See |comment-translate-reconfigure|.
 
 *comment-translate.llm.api_key*
     Default nil. Hosted providers require a key. A nonempty key takes
@@ -233,9 +235,17 @@ selection replacements. It clears inline translations across buffers and
 leaves an open popup in place. Requests already sent can finish. The plugin
 ignores their results and retains existing cache entries.
 
-Omitting `translate_service` selects Google. If `immersive.enabled` and
-`targets.comment` are true, the new service can receive comments from the
-current buffer immediately.
+If you set `translate_service` to an unsupported value, the plugin reports
+the option and stops automatic and manual translation. The same applies to
+an unsupported `llm.provider` when `translate_service` is 'llm'. The plugin
+sends no new requests and skips the other options in that call, including
+new key mappings. Correct the option and call `setup()` again with your
+full configuration to resume translation.
+
+Omitting `translate_service` selects Google. Selecting 'llm' and omitting
+`llm.provider` selects OpenAI. If `immersive.enabled` and `targets.comment`
+are true, the new service can receive comments from the current buffer
+immediately.
 
 Service changes in autocommands ~
 - On ordinary buffer entry, the plugin can send a request to the previous

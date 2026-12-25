@@ -10,14 +10,16 @@ M.SERVICES = {
 ---@return string?
 local function get_service(service_name)
   local config = require('comment-translate.config')
-  service_name = service_name or config.config.translate_service
+  if service_name == nil then
+    service_name = config.config.translate_service
+  end
 
   if service_name == M.SERVICES.google then
     return require('comment-translate.translate.google'), nil
   elseif service_name == M.SERVICES.llm then
     return require('comment-translate.translate.llm'), nil
   else
-    return nil, 'Unknown translate service: ' .. tostring(service_name)
+    return nil, 'Unknown translate service'
   end
 end
 

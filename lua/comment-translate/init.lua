@@ -38,12 +38,12 @@ function M.setup(user_config)
     return
   end
 
-  config.setup(user_config)
+  ui.hover.cancel_pending()
   commands.disable_immersive_globally()
+  config.setup(user_config)
   commands.setup()
 
   autocmds.setup_hover(config, parser, translate, ui)
-  ui.hover.cancel_pending()
   autocmds.setup_immersive(commands, ui, config.config.immersive.enabled)
 
   if config.config.immersive.enabled then

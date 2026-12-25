@@ -106,9 +106,17 @@ See `:help comment-translate-parsing` for language-specific limits and
 ### Reconfiguring translation
 
 Each `setup()` call starts with the defaults. Omitting `translate_service`
-selects Google again. Enabling immersive mode with comments enabled can
-send text to the new service immediately. A buffer event can also trigger a
-request before your autocommand switches services.
+selects Google. If you select `'llm'` and omit `llm.provider`, the plugin
+uses OpenAI.
+
+If you specify an unsupported service or an unsupported provider for
+`'llm'`, the plugin reports the option and stops all translation. It sends
+no new requests to the previous service or a default service. Correct the
+option and call `setup()` again to resume translation.
+
+Enabling immersive mode with comments enabled can send text to the new
+service immediately. A buffer event can also trigger a request before your
+autocommand switches services.
 
 Reconfiguration cancels pending work and ignores late results. Requests
 already sent can finish. See `:help comment-translate-reconfigure`.

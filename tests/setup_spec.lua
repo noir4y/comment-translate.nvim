@@ -115,34 +115,71 @@ describe('translation work across setup', function()
       assert.is_true(writer:match('data%-urlencode = "q=(.-)"') == '日本語')
     end)
 
-    it('does not leave the previous destination active for non-string choices', function()
-      plugin.setup(ollama(false))
-      plugin.setup({ translate_service = false, cache = { enabled = false } })
+    for name, options in pairs({
+      ['non-string service'] = { translate_service = false },
+      ['non-string provider'] = { translate_service = 'llm', llm = { provider = false } },
+      ['invalid service and delay'] = { translate_service = 'llmm', hover = { delay = 'invalid' } },
+    }) do
+      it('does not reuse the previous destination for ' .. name, function()
+        plugin.setup(ollama(false))
+        options.cache = { enabled = false }
+        plugin.setup(options)
+        vim.cmd.CommentTranslateHover()
+        assert.equals(0, #attempts)
+        assert.equals(0, #jobs)
+      end)
+    end
+
+    it('discards a queued cache hit before reporting the configuration error', function()
+      plugin.setup({})
       vim.cmd.CommentTranslateHover()
+      finish(1)
+      hover.close()
+      vim.cmd.CommentTranslateHover()
+      vim.notify = flush
+      plugin.setup({ translate_service = 'llmm' })
+      flush()
+      assert.is_nil(hover.winid())
+      assert.equals(1, #jobs)
+    end)
+
+    it('discards the selection when leaving Visual mode changes the destination', function()
       plugin.setup(ollama(false))
-      plugin.setup({
-        translate_service = 'llm',
-        llm = { provider = false },
-        cache = { enabled = false },
+      vim.cmd('normal! viw')
+      vim.api.nvim_create_autocmd('ModeChanged', {
+        pattern = 'v:n',
+        once = true,
+        callback = function()
+          plugin.setup({ translate_service = 'llmm', cache = { enabled = false } })
+        end,
       })
-      vim.cmd.CommentTranslateHover()
+      commands.replace_selection()
       assert.equals(0, #attempts)
       assert.equals(0, #jobs)
     end)
 
-    for _, field in ipairs({ 'translate_service', 'llm.provider' }) do
+    for _, case in ipairs({
+      {
+        field = 'translate_service',
+        invalid = { translate_service = 'llmm' },
+        endpoint = 'https://api.openai.com/v1/chat/completions',
+      },
+      {
+        field = 'llm.provider',
+        invalid = { translate_service = 'llm', llm = { provider = 'olama' } },
+        recovery = { provider = 'ollama', model = 'fixture' },
+        endpoint = 'http://localhost:11434/api/chat',
+      },
+    }) do
       local function invalid()
-        local settings = ollama(true)
-        settings.hover = { delay = 1 }
-        if field == 'translate_service' then
-          settings.translate_service = 'llmm'
-        else
-          settings.llm.provider = 'olama'
-        end
-        return settings
+        return vim.tbl_extend('force', case.invalid, {
+          hover = { delay = 1 },
+          immersive = { enabled = true },
+          cache = { enabled = false },
+        })
       end
 
-      it('blocks automatic and manual requests with an unsupported ' .. field, function()
+      it('blocks automatic and manual requests with an unsupported ' .. case.field, function()
         plugin.setup(invalid())
         for _, event in ipairs({ 'CursorHold', 'CursorHoldI' }) do
           vim.api.nvim_exec_autocmds(event, { buffer = bufnr })
@@ -165,39 +202,50 @@ describe('translation work across setup', function()
         assert.equals(0, #jobs)
       end)
 
-      it('cancels pending work on invalid ' .. field .. ' and resumes on valid setup', function()
-        plugin.setup({
-          immersive = { enabled = true },
-          hover = { delay = 1 },
-          cache = { enabled = false },
-        })
-        assert.equals(1, #attempts)
-        assert.equals(1, #jobs)
-        assert.is_true(attempts[1] == '日本語')
-        assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
-        vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
-        plugin.setup(invalid())
-        finish(1)
-        vim.wait(50, function()
-          return #attempts > 1
-        end)
-        assert.equals(1, #attempts)
-        assert.equals(1, #jobs)
-        assert.equals(0, marks(bufnr))
+      it(
+        'cancels pending work on invalid ' .. case.field .. ' and resumes on valid setup',
+        function()
+          plugin.setup({
+            immersive = { enabled = true },
+            hover = { delay = 1 },
+            cache = { enabled = false },
+          })
+          assert.equals(1, #attempts)
+          assert.equals(1, #jobs)
+          assert.is_true(attempts[1] == '日本語')
+          assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+          vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+          vim.notify = function()
+            vim.wait(50, function()
+              return #attempts > 1
+            end)
+          end
+          local options = invalid()
+          options.hover.unknown = true
+          plugin.setup(options)
+          finish(1)
+          assert.equals(1, #attempts)
+          assert.equals(1, #jobs)
+          assert.equals(0, marks(bufnr))
 
-        local settings = ollama(true)
-        settings.target_language = 'ja'
-        plugin.setup(settings)
-        assert.equals(2, #attempts)
-        assert.equals(2, #jobs)
-        assert.is_true(attempts[2] == '日本語')
-        local writer = jobs[2].opts.writer
-        assert.is_true(writer:find('http://localhost:11434/api/chat', 1, true) ~= nil)
-        local body = vim.json.decode(vim.json.decode(writer:match('data%-raw = ([^\n]+)')))
-        local prompt =
-          'Translate the following text from auto to ja. Return only translated text.\n\n日本語'
-        assert.is_true(body.messages[2].content == prompt)
-      end)
+          plugin.setup({
+            translate_service = 'llm',
+            llm = case.recovery,
+            target_language = 'ja',
+            immersive = { enabled = true },
+            cache = { enabled = false },
+          })
+          assert.equals(2, #attempts)
+          assert.equals(2, #jobs)
+          assert.is_true(attempts[2] == '日本語')
+          local writer = jobs[2].opts.writer
+          assert.is_true(writer:find(case.endpoint, 1, true) ~= nil)
+          local body = vim.json.decode(vim.json.decode(writer:match('data%-raw = ([^\n]+)')))
+          local prompt =
+            'Translate the following text from auto to ja. Return only translated text.\n\n日本語'
+          assert.is_true(body.messages[2].content == prompt)
+        end
+      )
     end
   end)
 

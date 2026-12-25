@@ -105,6 +105,25 @@ local default_config = {
 ---@type CommentTranslateConfig
 M.config = vim.deepcopy(default_config)
 
+local function destination_error(settings, requested_service)
+  local service = settings.translate_service
+  if not SUPPORTED_SERVICES[service] then
+    return 'unsupported translate_service'
+  end
+  if
+    (service == 'llm' or requested_service == 'llm')
+    and (type(settings.llm) ~= 'table' or not SUPPORTED_LLM_PROVIDERS[settings.llm.provider])
+  then
+    return 'unsupported llm.provider'
+  end
+end
+
+---@param requested_service? string
+---@return string?
+function M.translation_error(requested_service)
+  return destination_error(M.config, requested_service)
+end
+
 local function warn_unknown(prefix, tbl, allowed)
   for key, _ in pairs(tbl) do
     if not allowed[key] then
@@ -123,7 +142,6 @@ local function validate(user_config)
 
   vim.validate({
     target_language = { user_config.target_language, 'string', true },
-    translate_service = { user_config.translate_service, 'string', true },
     hover = { user_config.hover, 'table', true },
     immersive = { user_config.immersive, 'table', true },
     cache = { user_config.cache, 'table', true },
@@ -132,17 +150,6 @@ local function validate(user_config)
     llm = { user_config.llm, 'table', true },
     keymaps = { user_config.keymaps, 'table', true },
   })
-
-  if user_config.translate_service and not SUPPORTED_SERVICES[user_config.translate_service] then
-    vim.notify(
-      string.format(
-        "comment-translate: unsupported translate_service '%s', defaulting to 'google'",
-        tostring(user_config.translate_service)
-      ),
-      vim.log.levels.WARN
-    )
-    user_config.translate_service = 'google'
-  end
 
   if user_config.hover then
     warn_unknown('hover', user_config.hover, { enabled = true, delay = true, auto = true })
@@ -194,24 +201,12 @@ local function validate(user_config)
       timeout = true,
     })
     vim.validate({
-      ['llm.provider'] = { user_config.llm.provider, 'string', true },
       ['llm.api_key'] = { user_config.llm.api_key, 'string', true },
       ['llm.model'] = { user_config.llm.model, 'string', true },
       ['llm.endpoint'] = { user_config.llm.endpoint, 'string', true },
       ['llm.system_prompt'] = { user_config.llm.system_prompt, 'string', true },
       ['llm.timeout'] = { user_config.llm.timeout, 'number', true },
     })
-
-    if user_config.llm.provider and not SUPPORTED_LLM_PROVIDERS[user_config.llm.provider] then
-      vim.notify(
-        string.format(
-          "comment-translate: unsupported llm.provider '%s', defaulting to 'openai'",
-          tostring(user_config.llm.provider)
-        ),
-        vim.log.levels.WARN
-      )
-      user_config.llm.provider = 'openai'
-    end
 
     if user_config.llm.timeout and user_config.llm.timeout <= 0 then
       vim.notify(
@@ -239,9 +234,26 @@ end
 
 ---@param user_config? CommentTranslateConfig
 function M.setup(user_config)
-  user_config = user_config or {}
-  validate(user_config)
-  M.config = vim.tbl_deep_extend('force', vim.deepcopy(default_config), user_config)
+  local defaults = vim.deepcopy(default_config)
+  local settings = vim.tbl_deep_extend('force', defaults, user_config or {})
+  local err = destination_error(settings)
+  if err then
+    defaults.translate_service = settings.translate_service
+    defaults.llm.provider = type(settings.llm) == 'table' and settings.llm.provider
+    defaults.hover.enabled = false
+    defaults.cache.enabled = false
+    defaults.keymaps = {}
+    M.config = defaults
+    vim.notify(
+      'comment-translate: '
+        .. err
+        .. '. Translation disabled. Correct the option and call setup() again.',
+      vim.log.levels.ERROR
+    )
+    return
+  end
+  validate(settings)
+  M.config = settings
 end
 
 ---@return CommentTranslateConfig
