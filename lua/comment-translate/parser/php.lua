@@ -170,10 +170,15 @@ local function can_resume(bufnr, opener, row, col)
   return rest:match('^%s*$') ~= nil
 end
 
--- The grammar can consume the first two question marks in ??> together.
-local function line_close(raw)
+-- PHP line comments stop at the first closing tag, CR or LF. The parser
+-- can miss an overlapping tag in ??> or include the following newline.
+local function line_end(raw)
   if raw:sub(1, 2) == '//' or raw:sub(1, 1) == '#' then
-    return raw:find('?>', 1, true)
+    local tag, newline = raw:find('?>', 1, true), raw:find('[\r\n]')
+    if tag and (not newline or tag < newline) then
+      return tag, true
+    end
+    return newline, false
   end
 end
 
@@ -199,26 +204,28 @@ end
 
 local function comment_bounds(mark, bufnr)
   if literal_comment(mark) then
-    local er, ec = mark:end_()
-    return { er, ec }
+    return 'literal'
   end
   local row, col = mark:start()
   local er, ec = mark:end_()
-  if row ~= er then
+  local last = er == row and math.min(ec, col + 2) or col + 2
+  local prefix = vim.api.nvim_buf_get_text(bufnr, row, col, row, last, {})[1]
+  if prefix ~= '//' and prefix:sub(1, 1) ~= '#' then
     return
   end
   local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1] or ''
-  if line:sub(col + 1, col + 1) ~= '#' and line:sub(col + 1, col + 2) ~= '//' then
+  local boundary, tag = line_end(line:sub(col + 1))
+  local stop = boundary and col + boundary - 1 or #line
+  if er == row and ec == stop or not boundary and er == row + 1 and ec == 0 then
     return
   end
-  local close = line:find('?>', col + 1, true)
-  local stop = (close or #line + 1) - 1
-  if ec ~= stop then
-    return ec < stop and { row, stop } or nil, close and stop
+  if tag and (er > row or ec > stop) then
+    return 'close', stop
   end
+  return 'omit', stop
 end
 
-local function scan_php(root, bufnr, spans, recovered)
+local function scan_php(root, bufnr, spans, recovered, omitted)
   local opener, current, transition
   local error_end = 0
   local pattern = [[
@@ -261,15 +268,24 @@ local function scan_php(root, bufnr, spans, recovered)
         break
       end
       transition, opener, current = mark, nil, nil
-    elseif kind == 'comment' and current and span_at(spans, row, col) then
-      local excluded, close = comment_bounds(mark, bufnr)
-      if close then
-        current[3], current[4] = row, excluded and col or close
-        return row, close + 2
-      end
-      if excluded then
+    elseif kind == 'comment' and current then
+      local action, stop = comment_bounds(mark, bufnr)
+      if action == 'close' then
+        current[3], current[4] = row, stop
+        return row, stop + 2
+      elseif action then
         current[3], current[4] = row, col
-        current = { excluded[1], excluded[2], root = current.root }
+        local er, ec = mark:end_()
+        if action == 'omit' then
+          if not omitted then
+            return row, col, true
+          end
+          if not omitted[byte] or omitted[byte][3] ~= stop then
+            break
+          end
+          er, ec = row, stop
+        end
+        current = { er, ec, root = current.root }
         table.insert(spans, current)
       end
     elseif halt or failed then
@@ -298,8 +314,8 @@ local function restart_hints(root, bufnr)
       end
       pending = false
     else
-      local _, close = comment_bounds(mark, bufnr)
-      if close then
+      local action, close = comment_bounds(mark, bufnr)
+      if action == 'close' then
         table.insert(hints, { row, close + 2 })
       end
     end
@@ -307,18 +323,79 @@ local function restart_hints(root, bufnr)
   return hints
 end
 
-local function parse_region(bufnr, row, col, er, ec)
+local function parse_region(bufnr, ranges)
   local parser =
     require('vim.treesitter.languagetree').new(bufnr, 'php', { injections = { php = '' } })
-  parser:set_included_regions({ { { row, col, er, ec } } })
+  parser:set_included_regions({ ranges })
   return parser:parse(true)[1]:root()
 end
 
-local function php_ranges(tree, bufnr)
-  local spans = {}
-  local root = tree:root()
+-- Keep each comment marker but omit its unparsed tail, including any
+-- unmatched quotes. Recheck all markers before trusting the new tree.
+local function repair_comments(root, bufnr, first)
+  local ranges, omitted = {}, {}
+  local sr, sc = root:start()
   local er, ec = root:end_()
-  local row, col = scan_php(root, bufnr, spans, false)
+  local query = vim.treesitter.query.parse('php', '(comment) @comment')
+  for _, mark in query:iter_captures(root, bufnr, first) do
+    local row, col, byte = mark:start()
+    local last, stop = mark:end_()
+    local action, boundary = comment_bounds(mark, bufnr)
+    if action == 'omit' and last == row and stop < boundary and (row > sr or col >= sc) then
+      table.insert(ranges, { sr, sc, row, stop })
+      omitted[byte] = { row, col, boundary }
+      sr, sc = row, boundary
+    end
+  end
+  if not next(omitted) then
+    return
+  end
+  if sr < er or sr == er and sc < ec then
+    table.insert(ranges, { sr, sc, er, ec })
+  end
+  local parsed = parse_region(bufnr, ranges)
+  for byte, skip in pairs(omitted) do
+    local row, col = unpack(skip)
+    local candidate = parsed:named_descendant_for_range(row, col, row, col + 1)
+    if
+      not candidate
+      or candidate:type() ~= 'comment'
+      or select(3, candidate:start()) ~= byte
+      or literal_comment(candidate)
+    then
+      return
+    end
+  end
+  return parsed, omitted
+end
+
+local function verify_region(bufnr, sr, sc, er, ec, original)
+  local root = original
+  if not root then
+    local ok, parsed = pcall(parse_region, bufnr, { { sr, sc, er, ec } })
+    if not ok then
+      return {}
+    end
+    root = parsed
+  end
+  local spans = {}
+  local row, col, repair = scan_php(root, bufnr, spans, root ~= original)
+  if not repair then
+    return spans, row, col
+  end
+  local ok, parsed, omitted = pcall(repair_comments, root, bufnr, row)
+  if not ok or not parsed then
+    return spans
+  end
+  local verified = {}
+  return verified, scan_php(parsed, bufnr, verified, true, omitted)
+end
+
+local function php_ranges(tree, bufnr)
+  local root = tree:root()
+  local sr, sc = root:start()
+  local er, ec = root:end_()
+  local spans, row, col = verify_region(bufnr, sr, sc, er, ec, root)
   if not row then
     return spans
   end
@@ -328,13 +405,8 @@ local function php_ranges(tree, bufnr)
       i = i + 1
     end
     local cut = hints[i]
-    local ok, region =
-      pcall(parse_region, bufnr, row, col, cut and cut[1] or er, cut and cut[2] or ec)
-    if not ok then
-      break
-    end
-    local verified = {}
-    local nr, nc = scan_php(region, bufnr, verified, true)
+    local verified, nr, nc =
+      verify_region(bufnr, row, col, cut and cut[1] or er, cut and cut[2] or ec)
     if cut and (nr ~= cut[1] or nc ~= cut[2]) then
       i = #hints + 1
     else
@@ -363,7 +435,7 @@ function M.ownership(tree, bufnr)
       local er, ec, last = node:end_()
       local _, _, limit = span.root:end_()
       if last > limit then
-        if node:type() ~= 'comment' or not line_close(vim.treesitter.get_node_text(node, id)) then
+        if node:type() ~= 'comment' or not line_end(vim.treesitter.get_node_text(node, id)) then
           return false
         end
         er, ec, last = span.root:end_()
@@ -410,7 +482,7 @@ end
 
 -- Remove exactly one delimiter pair, independent of the host commentstring.
 function M.comment(raw, is_php)
-  local close = is_php and line_close(raw)
+  local close = is_php and line_end(raw)
   if close then
     raw = raw:sub(1, close - 1)
   end

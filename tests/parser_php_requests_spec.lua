@@ -191,19 +191,8 @@ describe('PHP translation requests', function()
     return
   end
 
-  local function hover_work(profile, fragments, rescan)
-    local front = '<!-- 隣 --><p>x</p><!-- next -->'
-    local branches = '<?php if ($flag): ?><p>a</p><?php else: ?><p>b</p><?php endif; ?>'
-    local body = front .. branches .. ('<p>x</p><?php ?>\n'):rep(fragments) .. '<!-- end -->'
-    local lines = vim.split(body, '\n')
-    vim.bo[buf].filetype = 'php'
-    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-    require('comment-translate').setup({
-      cache = { enabled = false },
-      targets = { comment = true, string = false },
-    })
-
-    local work, bytes = {}, 0
+  local function track_reads()
+    local bytes = 0
     local function count(read)
       return function(id, ...)
         local result = read(id, ...)
@@ -217,17 +206,37 @@ describe('PHP translation requests', function()
     end
     api.nvim_buf_get_lines, api.nvim_buf_get_text = count(get_lines), count(get_buf_text)
 
+    return function()
+      return bytes
+    end
+  end
+
+  local function hover_work(profile, fragments, rescan)
+    local front = '<!-- 隣 --><p>x</p><!-- next -->'
+    local branches = '<?php if ($flag): ?><p>a</p><?php else: ?><p>b</p><?php endif; ?>'
+    local body = front .. branches .. ('<p>x</p><?php ?>\n'):rep(fragments) .. '<!-- end -->'
+    local lines = vim.split(body, '\n')
+    vim.bo[buf].filetype = 'php'
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    require('comment-translate').setup({
+      cache = { enabled = false },
+      targets = { comment = true, string = false },
+    })
+
+    local work, read_bytes = {}, track_reads()
+
     local function lookup(phase, row, target, expected)
       local col = assert(lines[row]:find(target, 1, true)) - 1
       api.nvim_win_set_cursor(0, { row, col })
-      attempts, requests, bytes = {}, {}, 0
+      attempts, requests = {}, {}
+      local before = read_bytes()
       if rescan then
         for _ = 1, fragments do
           api.nvim_buf_get_lines(buf, 0, -1, false)
         end
       end
       invoke('command')
-      work[phase] = bytes
+      work[phase] = read_bytes() - before
       verify(expected)
       assert.is_true(work[phase] > 0, 'No buffer reads during ' .. phase)
     end
@@ -361,6 +370,21 @@ describe('PHP translation requests', function()
     end)
   end
 
+  it('bounds source reads for block comments on a single PHP line', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    vim.bo[buf].filetype = 'php'
+    local line = '<?php ' .. ('/* comment */ '):rep(512) .. '/* 本文 */'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { line })
+    api.nvim_win_set_cursor(0, { 1, assert(line:find('本文', 1, true)) - 1 })
+    require('comment-translate').setup({ cache = { enabled = false } })
+    local read_bytes = track_reads()
+    invoke('command')
+    verify('本文')
+    assert.is_true(read_bytes() < 16 * #line, 'PHP hover reread the full line per block comment')
+  end)
+
   local original = {
     '<?php echo "前"; ?>',
     '<main>',
@@ -467,6 +491,38 @@ describe('PHP translation requests', function()
       hover = '本文',
       immersive = '本文',
     })
+    local open_quote = '<?php echo $x #?? "a'
+    check('string after an unmatched quote in a comment / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], open_quote, '; $b = "// 非対象";', '?>' },
+      row = 3,
+      at = '非対象',
+      targets = { comment = true, string = false },
+    })
+    check('comment after an unmatched quote in a comment / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], open_quote, '; $b = "ok"; // 本文', '?>' },
+      row = 3,
+      at = '本文',
+      hover = '本文',
+      immersive = '本文',
+      targets = { comment = true, string = false },
+    })
+    for _, pair in ipairs({
+      { 'close before LF', '// 前??>markup?', '// 本文', '前?' },
+      { 'LF only', '// 前?', '// 本文', '前?', '本文' },
+      { 'halt after CR', '// 前\r__halt_compiler(); ?>', '<?php // 本文', '前' },
+      { 'code after CR', '// 前\r$x = 1; ?>', '<?php // 本文', '前', '本文' },
+    }) do
+      check(pair[1] .. ' / ' .. prefix[1], {
+        profiles = php_profiles,
+        lines = { prefix[2], '<?php ' .. pair[2], pair[3], '?>' },
+        row = 3,
+        at = '本文',
+        hover = pair[5],
+        immersive = { pair[4], pair[5] },
+      })
+    end
     local hash = '<?php echo $x #?? "非対象"'
     for _, ending in ipairs({ 'close', 'EOL' }) do
       check('quoted text in a hash comment / ' .. prefix[1] .. ' / ' .. ending, {
@@ -525,6 +581,22 @@ describe('PHP translation requests', function()
       immersive = { '前?', '後' },
     })
   end
+
+  check('multiple shortened comments before a string', {
+    profiles = php_profiles,
+    lines = { xml, '<?php echo $x #?? "a"', ';echo $y #?? "b', '; $s = "// 非対象";', '?>' },
+    row = 4,
+    at = '非対象',
+    targets = { comment = true, string = false },
+  })
+  check('multiple shortened comments before a real comment', {
+    profiles = php_profiles,
+    lines = { xml, '<?php echo $x #?? "a"', ';echo $y #?? "b"', '; // 本文', '?>' },
+    row = 4,
+    at = '本文',
+    hover = '本文',
+    immersive = '本文',
+  })
 
   local nowdoc = { xml, "<rss><?= <<<'TXT'", comment, 'TXT;', '?></rss>' }
   check('comment marker in a complete nowdoc after XML', {

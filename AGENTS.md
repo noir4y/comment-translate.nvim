@@ -76,4 +76,5 @@ Use the Make targets in [Development](README.md#development) and
 | Rule | Enforced by `tests/parser_php_requests_spec.lua` |
 | --- | --- |
 | A recovered block must respect opening tags, errors and compiler stops. | Function, immediate PHP restart and compiler halt cases after XML, an error and a clean prefix |
-| Verify the actual comment boundary even when both parses agree. | Heredoc and hash comment cases with excluded text and a valid neighbor, checked through fake HTTP |
+| Verify the comment's context and the code that follows it. | Heredoc text vs. interpolation, unmatched quotes, CR, LF and closing tags, checked through fake HTTP |
+| Keep PHP hover reads proportional to the source size. | Single-line block comments, markup fragment growth and repeated lookups |
