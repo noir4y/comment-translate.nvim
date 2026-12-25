@@ -466,6 +466,101 @@ describe('translation work across setup', function()
     assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
   end)
 
+  local function scroll(keys)
+    local source = vim.api.nvim_get_current_win()
+    vim.cmd('normal! ' .. vim.api.nvim_replace_termcodes(keys, true, false, true))
+    vim.cmd('redraw!')
+    vim.api.nvim_exec_autocmds('WinScrolled', { pattern = tostring(source) })
+    vim.cmd('redraw!')
+  end
+
+  for _, entry in ipairs({ 'CursorHold', 'CursorHoldI', 'CommentTranslateHover' }) do
+    it('keeps an open ' .. entry .. ' beside its source across zz and zt', function()
+      local auto = entry ~= 'CommentTranslateHover'
+      plugin.setup({ hover = { enabled = auto, delay = 1 }, cache = { enabled = false } })
+      local source = vim.api.nvim_get_current_win()
+      local lines = vim.fn['repeat']({ '' }, 1000)
+      lines[990] = '-- fixture'
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+      vim.api.nvim_win_set_cursor(source, { 990, 4 })
+      vim.fn.winrestview({ topline = 990 - vim.api.nvim_win_get_height(source) + 3 })
+      vim.cmd('redraw!')
+
+      local result = entry == 'CursorHoldI' and 'a\nb\nc\nd' or 'ok'
+      local function open(index)
+        if auto and index == 1 then
+          vim.api.nvim_exec_autocmds(entry, { buffer = bufnr })
+        else
+          vim.cmd.CommentTranslateHover()
+        end
+        assert.is_true(vim.wait(1000, function()
+          return #jobs == index
+        end))
+        assert.is_true(attempts[index] == 'fixture')
+        assert.is_true(jobs[index].opts.writer:match('data%-urlencode = "q=(.-)"') == 'fixture')
+        finish(index, result)
+        vim.cmd('redraw!')
+      end
+
+      open(1)
+      local float = hover.winid()
+      local positions = {}
+      for _, keys in ipairs({ 'zz', 'zt' }) do
+        local before = vim.fn.screenpos(source, 990, 5).row
+        scroll(keys)
+        local row = vim.fn.screenpos(source, 990, 5).row
+        assert.is_true(row > 0 and row < before)
+        assert.equals(source, vim.api.nvim_get_current_win())
+        assert.equals(float, hover.winid())
+        positions[keys] = vim.api.nvim_win_get_position(float)
+        assert.equals(row, positions[keys][1])
+        if auto then
+          vim.api.nvim_exec_autocmds(entry, { buffer = bufnr })
+          vim.wait(50, function()
+            return #jobs > 1
+          end, 1)
+        end
+        assert.equals(1, #attempts)
+        assert.equals(1, #jobs)
+      end
+
+      scroll('<C-e>')
+      assert.equals(0, vim.fn.screenpos(source, 990, 5).row)
+      assert.is_false(vim.api.nvim_win_is_valid(float))
+      assert.equals(source, vim.api.nvim_get_current_win())
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+
+      vim.api.nvim_win_set_cursor(source, { 990, 4 })
+      for index, keys in ipairs({ 'zz', 'zt' }) do
+        hover.close()
+        scroll(keys)
+        open(index + 1)
+        assert.same(positions[keys], vim.api.nvim_win_get_position(hover.winid()))
+      end
+    end)
+  end
+
+  for _, action in ipairs({ 'edited', 'repurposed' }) do
+    it('leaves a user-' .. action .. ' popup alone when scrolling', function()
+      plugin.setup(ollama(false))
+      vim.api.nvim_buf_set_lines(bufnr, 1, -1, false, vim.fn['repeat']({ '' }, 100))
+      hover.show('popup')
+      local float = hover.winid()
+      other = hover.bufnr()
+      if action == 'repurposed' then
+        other = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_win_set_buf(float, other)
+      end
+      vim.api.nvim_buf_set_lines(other, 0, -1, false, { 'edited' })
+      scroll('<C-e>')
+      assert.equals(0, vim.fn.screenpos(0, 1, 4).row)
+      assert.equals(other, vim.api.nvim_win_get_buf(float))
+      assert.is_true(vim.api.nvim_buf_get_lines(other, 0, -1, false)[1] == 'edited')
+      vim.api.nvim_win_close(float, false)
+    end)
+  end
+
   it('closes a FileType-formatted hover but preserves later edits', function()
     plugin.setup(ollama(false))
     local function show_formatted()
