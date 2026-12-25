@@ -85,16 +85,16 @@ describe('PHP translation requests', function()
 
   local function verify(expected)
     assert.is_false(failed)
-    if expected then
-      assert.equals(1, #attempts, 'Translation attempts')
-    elseif #attempts > 0 then
+    local bodies = type(expected) == 'table' and expected or (expected and { expected } or {})
+    if #bodies == 0 and #attempts > 0 then
       error(unexpected_attempt or ('Expected 0 translation attempts, got %d'):format(#attempts), 0)
     end
-    assert.equals(expected and 1 or 0, #requests, 'HTTP requests')
-    if expected then
+    assert.equals(#bodies, #attempts, 'Translation attempts')
+    assert.equals(#bodies, #requests, 'HTTP requests')
+    for i, body in ipairs(bodies) do
       -- Boolean comparisons keep both payloads out of failure diagnostics.
-      assert.is_true(attempts[1] == expected, 'Unexpected translation target')
-      local job = requests[1]
+      assert.is_true(attempts[i] == body, 'Unexpected translation target')
+      local job = requests[i]
       assert.is_true(job.command == 'curl' and vim.deep_equal(job.args, { '--config', '-' }))
       local fields = {}
       for line in job.writer:gmatch('[^\n]+') do
@@ -104,7 +104,7 @@ describe('PHP translation requests', function()
       end
       local option = require('comment-translate.translate.curl_config').option
       assert.is_true(
-        vim.deep_equal(fields, { option('data-urlencode', 'q=' .. expected) }),
+        vim.deep_equal(fields, { option('data-urlencode', 'q=' .. body) }),
         'Unexpected HTTP body'
       )
     end
@@ -426,6 +426,32 @@ describe('PHP translation requests', function()
   later_php('invalid PHP opener', '<?phpX ?>', comment)
   later_php('halted compiler', '<?php __halt_compiler(); $x = ; ?>', comment)
   later_php('halted compiler after XML', xml .. '<?php __halt_compiler(); ?>', comment)
+
+  for _, prefix in ipairs({ { 'XML', xml }, { 'error', incomplete }, { 'blank', '' } }) do
+    check('function after ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], '<rss><?php function f() { /* 本文 */ } ?></rss>' },
+      row = 2,
+      at = '本文',
+      hover = '本文',
+      immersive = '本文',
+    })
+    check('compiler halt after overlapping close / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], '<?php // 前??><?php __halt_compiler(); ?><?php // 非対象' },
+      row = 2,
+      at = '非対象',
+      immersive = '前?',
+    })
+    check('immediate PHP restart after overlapping close / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], '<?php // 前??><?php', '// 後', '?>' },
+      row = 3,
+      at = '後',
+      hover = '後',
+      immersive = { '前?', '後' },
+    })
+  end
 
   local nowdoc = { xml, "<rss><?= <<<'TXT'", comment, 'TXT;', '?></rss>' }
   check('comment marker in a complete nowdoc after XML', {

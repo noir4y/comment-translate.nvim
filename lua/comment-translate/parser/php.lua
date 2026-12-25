@@ -170,30 +170,6 @@ local function can_resume(bufnr, opener, row, col)
   return rest:match('^%s*$') ~= nil
 end
 
--- An earlier parse error can turn a later nowdoc into strings and comments.
-local function recovered_targets(bufnr, regions)
-  local parser =
-    require('vim.treesitter.languagetree').new(bufnr, 'php', { injections = { php = '' } })
-  parser:set_included_regions(regions)
-  local query = vim.treesitter.query.parse(
-    'php',
-    [[
-    [(comment) (string) (string_content) (encapsed_string)
-     (heredoc_body) (nowdoc_body) (nowdoc_string) (ERROR)] @target
-  ]]
-  )
-  local targets = {}
-  for _, tree in pairs(parser:parse(true)) do
-    for _, node in query:iter_captures(tree:root(), bufnr) do
-      if node:has_error() then
-        break
-      end
-      targets[select(3, node:start())] = { node:type(), select(3, node:end_()) }
-    end
-  end
-  return targets
-end
-
 -- The grammar can consume the first two question marks in ??> together.
 local function line_close(raw)
   if raw:sub(1, 2) == '//' or raw:sub(1, 1) == '#' then
@@ -201,27 +177,18 @@ local function line_close(raw)
   end
 end
 
-local function php_ranges(tree, bufnr)
-  local spans, opener, current, transition = {}
-  local regions, restart = {}
+local function scan_php(root, bufnr, spans, recovered)
+  local opener, current, transition
   local error_end = 0
-  local root = tree:root()
-  local function restart_at(row, col)
-    local previous = regions[#regions]
-    if previous then
-      previous[1][3], previous[1][4] = row, col
-    end
-    local er, ec = root:end_()
-    table.insert(regions, { { row, col, er, ec } })
-  end
-
-  local pattern = '[(php_tag) (text_interpolation) (comment) (ERROR)] @boundary'
+  local pattern = [[
+    [(php_tag) (text_interpolation) (comment) (ERROR)] @boundary
+    (function_call_expression function: (name) @callee)
+  ]]
   if root:has_error() then
     -- A missing closing delimiter can mark a literal erroneous without an ERROR node.
     pattern = pattern
       .. [[
       [(string) (encapsed_string) (shell_command_expression) (heredoc) (nowdoc)] @literal
-      (function_call_expression function: (name) @callee)
     ]]
   end
   local query = vim.treesitter.query.parse('php', pattern)
@@ -230,11 +197,7 @@ local function php_ranges(tree, bufnr)
     local kind, failed = mark:type(), mark:has_error()
     local halt = kind == 'name'
       and vim.treesitter.get_node_text(mark, bufnr):lower() == '__halt_compiler'
-    if
-      current
-      and not current[3]
-      and (kind == 'php_tag' or kind == 'text_interpolation' or failed or halt)
-    then
+    if current and (kind == 'php_tag' or kind == 'text_interpolation' or failed or halt) then
       current[3], current[4] = row, col
     end
     if kind == 'php_tag' then
@@ -243,29 +206,25 @@ local function php_ranges(tree, bufnr)
       end
       opener = mark
       if M.valid_tag(mark, bufnr, true) then
-        if restart then
-          restart_at(row, col)
-        end
-        current = { row, col, recovered = #regions > 0 }
+        current = { row, col, root = recovered and root }
         table.insert(spans, current)
       end
     elseif kind == 'text_interpolation' then
-      if
-        not opener
-        or byte < error_end
-        or failed
-        or (not current and not can_resume(bufnr, opener, row, col))
-      then
+      if not opener or byte < error_end or failed then
         break
       end
-      restart = not current
+      if not current then
+        if can_resume(bufnr, opener, row, col) then
+          return row, col + 2
+        end
+        break
+      end
       transition, opener, current = mark, nil, nil
-    elseif kind == 'comment' and current and not current[3] then
+    elseif kind == 'comment' and current then
       local close = line_close(vim.treesitter.get_node_text(mark, bufnr))
       if close then
         current[3], current[4] = row, col + close - 1
-        current.parse_end = byte + close + 1
-        restart_at(row, current[4] + 2)
+        return row, current[4] + 2
       end
     elseif halt or failed then
       if not opener or halt then
@@ -275,9 +234,67 @@ local function php_ranges(tree, bufnr)
       current = nil
     end
   end
-  if #regions > 0 then
-    local ok, targets = pcall(recovered_targets, bufnr, regions)
-    return spans, ok and targets or {}
+end
+
+-- The original tree can suggest where to split the work. A split is valid
+-- only if the new tree independently reaches the same restart point.
+local function restart_hints(root, bufnr)
+  local hints = {}
+  local pending = false
+  local query = vim.treesitter.query.parse('php', '[(ERROR) (text_interpolation) (comment)] @mark')
+  for _, mark in query:iter_captures(root, bufnr) do
+    local row, col = mark:start()
+    if mark:type() == 'ERROR' then
+      pending = true
+    elseif mark:type() == 'text_interpolation' then
+      if pending then
+        table.insert(hints, { row, col + 2 })
+      end
+      pending = false
+    else
+      local close = line_close(vim.treesitter.get_node_text(mark, bufnr))
+      if close then
+        table.insert(hints, { row, col + close + 1 })
+      end
+    end
+  end
+  return hints
+end
+
+local function parse_region(bufnr, row, col, er, ec)
+  local parser =
+    require('vim.treesitter.languagetree').new(bufnr, 'php', { injections = { php = '' } })
+  parser:set_included_regions({ { { row, col, er, ec } } })
+  return parser:parse(true)[1]:root()
+end
+
+local function php_ranges(tree, bufnr)
+  local spans = {}
+  local root = tree:root()
+  local er, ec = root:end_()
+  local row, col = scan_php(root, bufnr, spans, false)
+  if not row then
+    return spans
+  end
+  local hints, i = restart_hints(root, bufnr), 1
+  while row and (row < er or row == er and col < ec) do
+    while hints[i] and (hints[i][1] < row or hints[i][1] == row and hints[i][2] <= col) do
+      i = i + 1
+    end
+    local cut = hints[i]
+    local ok, region =
+      pcall(parse_region, bufnr, row, col, cut and cut[1] or er, cut and cut[2] or ec)
+    if not ok then
+      break
+    end
+    local verified = {}
+    local nr, nc = scan_php(region, bufnr, verified, true)
+    if cut and (nr ~= cut[1] or nc ~= cut[2]) then
+      i = #hints + 1
+    else
+      vim.list_extend(spans, verified)
+      row, col = nr, nc
+    end
   end
   return spans
 end
@@ -287,8 +304,7 @@ function M.ownership(tree, bufnr)
   local id, tick = buffer_version(bufnr)
   local cached = boundaries[tree]
   if not cached or cached.bufnr ~= id or cached.tick ~= tick then
-    local spans, targets = php_ranges(tree, id)
-    cached = { bufnr = id, tick = tick, spans = spans, targets = targets }
+    cached = { bufnr = id, tick = tick, spans = php_ranges(tree, id) }
     boundaries[tree] = cached
   end
   return function(node, row, col)
@@ -297,12 +313,21 @@ function M.ownership(tree, bufnr)
     if not span or (row and span_at(cached.spans, row, col) ~= span) then
       return false
     end
-    if span.recovered then
-      local target = cached.targets[byte]
-      local _, _, last = node:end_()
+    if span.root then
+      local er, ec, last = node:end_()
+      local _, _, limit = span.root:end_()
+      if last > limit then
+        if node:type() ~= 'comment' or not line_close(vim.treesitter.get_node_text(node, id)) then
+          return false
+        end
+        er, ec, last = span.root:end_()
+      end
+      local target = span.root:named_descendant_for_range(sr, sc, er, ec)
       return target
-        and target[1] == node:type()
-        and target[2] == math.min(last, span.parse_end or last)
+        and target:type() == node:type()
+        and not target:has_error()
+        and select(3, target:start()) == byte
+        and select(3, target:end_()) == last
     end
     return true
   end
