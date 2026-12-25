@@ -213,7 +213,10 @@ follows it without requesting another translation or taking focus. It
 can overlap adjacent splits. If the source scrolls out of view, the
 plugin closes the popup. It leaves the window alone if you edit the
 popup, switch it to another buffer, or turn it into a regular split.
-The plugin can close a popup formatted by a Markdown FileType handler.
+Automatic hover and immersive mode skip the popup's buffer while the
+popup remains open, even if you edit it or the source scrolls out of
+view. Manual hover remains available. The plugin can close a popup
+formatted by a Markdown FileType handler.
 
 Immersive translation ~
 Immersive mode displays translations beside detected comments as virtual

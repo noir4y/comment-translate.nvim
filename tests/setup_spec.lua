@@ -1295,6 +1295,49 @@ describe('translation work across setup', function()
     expect_request(3, 'changed')
   end)
 
+  for _, event in ipairs({ 'WinScrolled', 'BufWipeout' }) do
+    it('only translates an edited popup on explicit request after ' .. event, function()
+      plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
+      local source = prepare_scroll()
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+      expect_request(1, 'fixture')
+      finish(1, '```lua\n-- nested\n```')
+      local popup = hover.winid()
+      other = hover.bufnr()
+      vim.api.nvim_set_current_win(popup)
+      vim.api.nvim_win_set_cursor(popup, { 2, 4 })
+      vim.api.nvim_buf_set_lines(other, -1, -1, false, { '' })
+      expect_no_resend('CursorHold', 1)
+
+      if event == 'WinScrolled' then
+        vim.api.nvim_win_call(source, function()
+          scroll('zt')
+          scroll('<C-e>')
+        end)
+        assert.equals(0, vim.fn.screenpos(source, 990, 5).row)
+      else
+        vim.api.nvim_buf_delete(vim.api.nvim_create_buf(false, true), {})
+      end
+      assert.equals(popup, vim.api.nvim_get_current_win())
+      assert.equals(4, vim.api.nvim_buf_line_count(other))
+      expect_no_resend('CursorHold', 1)
+      expect_no_resend('CursorHoldI', 1)
+
+      vim.cmd.CommentTranslateHover()
+      expect_request(2, 'nested')
+      finish(2)
+      hover.close()
+      assert.equals(other, vim.api.nvim_win_get_buf(popup))
+      plugin.setup({
+        hover = { delay = 1 },
+        immersive = { enabled = true },
+        cache = { enabled = false },
+      })
+      vim.cmd.CommentTranslateUpdate()
+      expect_no_resend('CursorHold', 2)
+    end)
+  end
+
   for _, action in ipairs({ 'edited', 'repurposed' }) do
     it('leaves the popup alone after the user ' .. action .. ' it', function()
       plugin.setup(ollama(false))

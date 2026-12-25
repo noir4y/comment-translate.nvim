@@ -77,4 +77,5 @@ Use the Make targets in [Development](README.md#development) and
 | --- | --- |
 | Reuse a translation only for the same source, text and settings. Revalidate the request after closing the previous popup. | `tests/setup_spec.lua` covers manual refresh, filetype changes, `setup()` during `WinClosed` and cursor movement during `BufWipeout`. |
 | Display manual translations requested inside the popup without associating them with the document that regains focus. | `tests/setup_spec.lua` exercises both manual entry points with identical text in the popup and the document. |
+| Exclude a live popup from automatic translation even after edits or replacement. | `tests/setup_spec.lua` checks attempts and HTTP requests after `WinScrolled` and `BufWipeout`, then verifies explicit translation and edited splits. |
 | Recheck placement even when reusing a result. Preserve user edits and repurposed windows. | `tests/setup_spec.lua` covers scrolling, folding and edits. `tests/hover_scroll_spec.lua` covers concealed text and conversion to a split. |

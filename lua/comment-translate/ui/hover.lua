@@ -63,12 +63,15 @@ function M.winid()
   end
 end
 
-function M.is_hover_window(winid)
-  return hover_winid ~= nil
-    and winid == hover_winid
+local function is_popup(winid, bufnr)
+  return winid ~= nil
     and vim.api.nvim_win_is_valid(winid)
-    and vim.api.nvim_win_get_buf(winid) == hover_bufnr
+    and vim.api.nvim_win_get_buf(winid) == bufnr
     and vim.api.nvim_win_get_config(winid).relative ~= ''
+end
+
+function M.is_hover_window(winid)
+  return winid == hover_winid and is_popup(winid, hover_bufnr)
 end
 
 local function result_hash(lines)
@@ -82,10 +85,12 @@ function M.is_hover_buffer(bufnr)
   if bufnr == hover_bufnr and M.bufnr() then
     return true
   end
-  -- A user split can keep a result after the popup has been replaced.
   local results = vim.b[bufnr].comment_translate_results
-  return results ~= nil
-    and results[result_hash(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))] == true
+  if not results then
+    return false
+  end
+  return is_popup(results.winid, bufnr)
+    or results[result_hash(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))] == true
 end
 
 function M.cancel_pending()
@@ -145,7 +150,7 @@ function M.reposition(args)
     return
   end
   vim.schedule(function()
-    if not M.is_hover_window(winid) then
+    if not M.is_hover_window(winid) or not unchanged(hover_bufnr, hover_tick) then
       return
     end
     if
@@ -153,7 +158,7 @@ function M.reposition(args)
       or vim.fn.screenpos(source.winid, source.cursor[1], source.cursor[2] + 1).row == 0
     then
       M.close()
-    elseif unchanged(hover_bufnr, hover_tick) then
+    else
       vim.api.nvim_win_call(source.winid, function()
         vim.api.nvim_win_set_config(winid, popup_options(source))
       end)
@@ -205,7 +210,7 @@ function M.show(text, opts)
   source.border = opts.border or 'rounded'
   hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_options(source))
 
-  local results = { [result_hash(lines)] = true }
+  local results = { winid = hover_winid, [result_hash(lines)] = true }
   if vim.api.nvim_buf_get_changedtick(hover_bufnr) ~= original_tick then
     local formatted = vim.api.nvim_buf_get_lines(hover_bufnr, 0, -1, false)
     results[result_hash(formatted)] = true
