@@ -20,21 +20,15 @@ function M.valid_tag(mark, bufnr, echo)
     or (echo and stop == col + 3 and line:sub(col + 1, stop) == '<?=')
 end
 
--- No PHP parser: accept only a known prefix of pure PHP. Never restart on
--- the next line after an unsupported construct. Store byte ranges, not text.
-local function simple_ranges(bufnr)
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  if not long_open(lines[1] or '', 0) then
-    return {}
-  end
+local function scan_simple(lines, spans)
   for _, line in ipairs(lines) do
     if line:find('?>', 1, true) then
-      return {}
+      return false
     end
   end
-  local spans, close, sr, sc = {}
+  local close, sr, sc
   for i, line in ipairs(lines) do
-    local row, p = i - 1, i == 1 and 6 or 1
+    local row, p = i - 1, 1
     local cr = line:find('\r', 1, true)
     if cr then
       line = line:sub(1, cr - 1)
@@ -60,21 +54,21 @@ local function simple_ranges(bufnr)
         then
           p = start + 1
         else
-          return spans
+          return false
         end
       end
       if close then
         local stop = line:find(close, p, true)
         -- Escapes and interpolation can change where the next quote belongs.
         if #close == 1 and line:sub(p, stop and stop - 1 or -1):find('[\\{[]') then
-          return spans
+          return false
         end
         if not stop then
           break
         end
         p = stop + #close
         local kind = #close == 1 and 'string' or 'comment'
-        if kind == 'comment' or sr == row then
+        if spans and (kind == 'comment' or sr == row) then
           table.insert(
             spans,
             { sr, sc, row, p - 1, kind = kind, eol = kind == 'comment' and not cr and p > #line }
@@ -84,8 +78,19 @@ local function simple_ranges(bufnr)
       end
     end
     if cr then
-      break
+      return false
     end
+  end
+  return close == nil
+end
+
+-- No PHP parser: accept only a known prefix of pure PHP. Never restart on
+-- the next line after an unsupported construct. Store byte ranges, not text.
+local function simple_ranges(bufnr)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local spans = {}
+  if long_open(lines[1] or '', 0) then
+    scan_simple(lines, spans)
   end
   return spans
 end
@@ -142,24 +147,76 @@ local function span_at(spans, row, col)
   end
 end
 
+-- Error recovery can produce a complete text_interpolation and php_tag
+-- inside an unfinished literal.
+local function can_resume(bufnr, opener, row, col)
+  local sr, sc = opener:start()
+  local lines = vim.api.nvim_buf_get_text(bufnr, sr, sc, row, col + 2, {})
+  local last = lines[#lines]
+  if last:sub(-2) ~= '?>' then
+    return false
+  end
+  if M.valid_tag(opener, bufnr, true) then
+    lines[#lines] = last:sub(1, -3)
+    return scan_simple(lines)
+  end
+  local block = table.concat(lines, '\n')
+  local _, rest = block:match([[^<%?xml%s+version%s*=%s*(["'])1%.%d+%1(.*)%?>$]])
+  if sr ~= 0 or sc ~= 0 or not rest then
+    return false
+  end
+  rest = rest:gsub([[^%s+encoding%s*=%s*(["'])%a[%w._-]*%1]], '')
+  rest = rest:gsub([[^%s+standalone%s*=%s*(["'])%a+%1]], '')
+  return rest:match('^%s*$') ~= nil
+end
+
 local function php_ranges(tree, bufnr)
-  local spans, current = {}
-  local query =
-    vim.treesitter.query.parse('php', '[(php_tag) (text_interpolation) (ERROR)] @boundary')
-  for _, mark in query:iter_captures(tree:root(), bufnr) do
-    local row, col = mark:start()
-    local kind = mark:type()
-    local opens = kind == 'php_tag' and M.valid_tag(mark, bufnr, true)
-    if opens and not current then
-      current = { row, col }
-      table.insert(spans, current)
-    elseif current and not opens then
+  local spans, opener, current, transition = {}
+  local error_end = 0
+  local root = tree:root()
+  local pattern = '[(php_tag) (text_interpolation) (ERROR)] @boundary'
+  if root:has_error() then
+    -- A missing closing delimiter can mark a literal erroneous without an ERROR node.
+    pattern = pattern
+      .. [[
+      [(string) (encapsed_string) (shell_command_expression) (heredoc) (nowdoc)] @literal
+      (function_call_expression function: (name) @callee)
+    ]]
+  end
+  local query = vim.treesitter.query.parse('php', pattern)
+  for _, mark in query:iter_captures(root, bufnr) do
+    local row, col, byte = mark:start()
+    local kind, failed = mark:type(), mark:has_error()
+    local halt = kind == 'name'
+      and vim.treesitter.get_node_text(mark, bufnr):lower() == '__halt_compiler'
+    if current and (kind == 'php_tag' or kind == 'text_interpolation' or failed or halt) then
       current[3], current[4] = row, col
-      current = nil
     end
-    -- Error recovery can disguise string contents as later comments.
-    if kind == 'ERROR' or (kind == 'php_tag' and not opens) then
-      break
+    if kind == 'php_tag' then
+      if opener or (transition and mark:parent() ~= transition) then
+        break
+      end
+      opener = mark
+      if M.valid_tag(mark, bufnr, true) then
+        current = { row, col }
+        table.insert(spans, current)
+      end
+    elseif kind == 'text_interpolation' then
+      if
+        not opener
+        or byte < error_end
+        or failed
+        or (not current and not can_resume(bufnr, opener, row, col))
+      then
+        break
+      end
+      transition, opener, current = mark, nil, nil
+    elseif halt or failed then
+      if not opener or halt then
+        break
+      end
+      error_end = math.max(error_end, select(3, mark:end_()))
+      current = nil
     end
   end
   return spans

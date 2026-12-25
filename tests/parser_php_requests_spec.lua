@@ -408,6 +408,7 @@ describe('PHP translation requests', function()
     { 'XML declaration', xml },
     { 'blank line', '' },
     { 'incomplete assignment', incomplete },
+    { 'a closed string and incomplete assignment', '<?php $a = "ok"; $x = ; ?>' },
     { 'complete assignment', '<?php $x = 32; ?>' },
   }) do
     later_php('comment after ' .. case[1], case[2], comment, 'テスト', 'テスト')
@@ -423,6 +424,7 @@ describe('PHP translation requests', function()
   later_php('tag after incomplete XML', '<?xml version="1.0?>', comment)
   later_php('invalid PHP opener', '<?phpX ?>', comment)
   later_php('halted compiler', '<?php __halt_compiler(); $x = ; ?>', comment)
+  later_php('halted compiler after XML', xml .. '<?php __halt_compiler(); ?>', comment)
 
   check('comment before error recovery', {
     lines = { '<?php $x = ;', '// テスト', '?>' },

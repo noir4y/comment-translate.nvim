@@ -304,6 +304,11 @@ outer quotes and optional b/B prefix and preserves escapes. Literal parts
 and nested strings use the nearest string node. The plugin skips incomplete
 or erroneous string nodes.
 
+After a leading XML declaration or a PHP syntax error, hover and immersive
+mode can resume in a later PHP block if the plugin can verify the boundary.
+An opening tag alone is insufficient because it can appear inside an
+unfinished string or comment.
+
 In PHP templates, hover skips JavaScript identifiers, HTML tags, and HTML
 attributes. In simple, complete markup, hover can translate HTML text or
 comments and JavaScript or CSS strings or comments when enabled. The parsers
