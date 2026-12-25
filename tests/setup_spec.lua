@@ -92,16 +92,18 @@ describe('translation work across setup', function()
   end)
 
   describe('translation destinations', function()
-    local original_key, original_notify
+    local original_key, original_notify, original_loader
 
     before_each(function()
       original_key, original_notify = vim.env.OPENAI_API_KEY, vim.notify
+      original_loader = package.preload['plenary.job']
       vim.env.OPENAI_API_KEY = 'fixture-key'
       vim.notify = function() end
     end)
 
     after_each(function()
       vim.env.OPENAI_API_KEY, vim.notify = original_key, original_notify
+      package.preload['plenary.job'] = original_loader
     end)
 
     local function expect_llm(index, endpoint)
@@ -115,6 +117,53 @@ describe('translation work across setup', function()
         'Translate the following text from auto to ja. Return only translated text.\n\n日本語'
       assert.is_true(body.messages[2].content == prompt)
     end
+
+    for _, service in ipairs({ 'google', 'ollama' }) do
+      it('stops ' .. service .. ' if loading plenary.job disables translation', function()
+        local settings = service == 'ollama' and ollama(false) or { cache = { enabled = false } }
+        plugin.setup(settings)
+        local fake = package.loaded['plenary.job']
+        package.loaded['plenary.job'] = nil
+        package.preload['plenary.job'] = function()
+          vim.api.nvim_exec_autocmds('User', { pattern = 'LoadTranslationJob' })
+          return fake
+        end
+        local disabled = false
+        vim.api.nvim_create_autocmd('User', {
+          pattern = 'LoadTranslationJob',
+          once = true,
+          callback = function()
+            plugin.setup({ translate_service = 'unsupported', cache = { enabled = false } })
+            disabled = true
+          end,
+        })
+        vim.cmd.CommentTranslateHover()
+        flush()
+        assert.is_true(disabled)
+        assert.equals(1, #attempts)
+        assert.is_true(attempts[1] == '日本語')
+        assert.equals(0, #jobs)
+        vim.cmd.CommentTranslateHover()
+        assert.equals(1, #attempts)
+        assert.equals(0, #jobs)
+      end)
+    end
+
+    it('does not start a job if its constructor replaces the configuration', function()
+      plugin.setup(ollama(false))
+      local fake = package.loaded['plenary.job']
+      local new = fake.new
+      function fake:new(opts)
+        local job = new(self, opts)
+        plugin.setup({ cache = { enabled = false } })
+        return job
+      end
+      vim.cmd.CommentTranslateHover()
+      flush()
+      assert.equals(1, #attempts)
+      assert.is_true(attempts[1] == '日本語')
+      assert.equals(0, #jobs)
+    end)
 
     local function on_entry_during_notice(level, callback)
       other = buffer()
