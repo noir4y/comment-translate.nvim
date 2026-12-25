@@ -177,16 +177,30 @@ local function line_close(raw)
   end
 end
 
--- A heredoc can contain a comment node outside its body node. A # comment
--- can also end early in the tree. Exclude uncertain text up to its real end.
-local function comment_bounds(mark, bufnr)
-  local parent = mark:parent()
+-- The grammar can attach trailing literal text directly to a heredoc as
+-- a comment. Only a braced interpolation switches its body back to PHP.
+local function literal_comment(node)
+  local parent = node:parent()
   while parent do
     if parent:type() == 'heredoc' or parent:type() == 'nowdoc' then
-      local er, ec = mark:end_()
-      return { er, ec }
+      return true
     end
-    parent = parent:parent()
+    if parent:type() == 'heredoc_body' then
+      local prev = node:prev_sibling()
+      while prev and prev:type() ~= '{' and prev:type() ~= '}' do
+        prev = prev:prev_sibling()
+      end
+      return not prev or prev:type() ~= '{'
+    end
+    node, parent = parent, parent:parent()
+  end
+  return false
+end
+
+local function comment_bounds(mark, bufnr)
+  if literal_comment(mark) then
+    local er, ec = mark:end_()
+    return { er, ec }
   end
   local row, col = mark:start()
   local er, ec = mark:end_()

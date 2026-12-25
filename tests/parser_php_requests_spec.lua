@@ -428,6 +428,22 @@ describe('PHP translation requests', function()
   later_php('halted compiler after XML', xml .. '<?php __halt_compiler(); ?>', comment)
 
   for _, prefix in ipairs({ { 'XML', xml }, { 'error', incomplete }, { 'blank', '' } }) do
+    check('comment in a heredoc interpolation / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], '<?php $s = <<<DOC', '{$obj->f(/* 本文 */)}', 'DOC;', '?>' },
+      row = 3,
+      at = '本文',
+      hover = '本文',
+      immersive = '本文',
+      targets = { comment = true, string = false },
+    })
+    check('literal comment after a heredoc interpolation / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], '<?php $s = <<<DOC', '{$obj->f()}', '/* 非対象 */', 'DOC;', '?>' },
+      row = 4,
+      at = '非対象',
+      targets = { comment = true, string = false },
+    })
     check('comment marker at the end of a heredoc / ' .. prefix[1], {
       profiles = php_profiles,
       lines = { prefix[2], '<rss><?php $s = <<<DOC', 'hello', '// 本文', 'DOC;', '?></rss>' },

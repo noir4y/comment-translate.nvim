@@ -311,7 +311,8 @@ text. In a PHP line comment (`//` or `#`), the first `?>` ends the comment.
 For example, in `??>` only the first question mark belongs to the comment.
 If the parser stops a line comment too early, the plugin skips that
 comment through the closing tag or end of line. Comment markers in
-heredoc and nowdoc text do not start PHP comments.
+heredoc and nowdoc text do not start PHP comments. Comments within a
+braced PHP expression in a heredoc remain eligible.
 
 In PHP templates, hover skips JavaScript identifiers, HTML tags, and HTML
 attributes. In simple, complete markup, hover can translate HTML text or
