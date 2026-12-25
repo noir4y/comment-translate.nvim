@@ -14,6 +14,7 @@ describe('PHP translation requests', function()
   local original_timer, original_schedule = uv.new_timer, vim.schedule
   local original_notify, original_job = vim.notify, package.loaded['plenary.job']
   local original_show, original_translate = hover.show, translate.translate
+  local original_virtualedit = vim.o.virtualedit
   local buf, attempts, requests, failed, timer
 
   before_each(function()
@@ -46,6 +47,7 @@ describe('PHP translation requests', function()
   end)
 
   after_each(function()
+    vim.o.virtualedit = original_virtualedit
     vim.treesitter.get_node_text, api.nvim_buf_get_lines = get_text, get_lines
     api.nvim_buf_get_text = get_buf_text
     query.get, vim.treesitter.get_parser = original_query, original_parser
@@ -143,7 +145,11 @@ describe('PHP translation requests', function()
           vim.bo[buf].commentstring = ft == 'php' and '// %s' or '<!-- %s -->'
           api.nvim_buf_set_lines(buf, 0, -1, false, case.lines)
           local row = case.row or 1
-          local col = assert(case.lines[row]:find(case.at, 1, true)) - 1
+          if case.eol then
+            vim.o.virtualedit = 'onemore'
+          end
+          local col = case.eol and #case.lines[row]
+            or assert(case.lines[row]:find(case.at, 1, true)) - 1
           api.nvim_win_set_cursor(0, { row, col })
           assert.same({ row, col }, api.nvim_win_get_cursor(0))
           require('comment-translate').setup({ cache = { enabled = false }, targets = case.targets })
@@ -614,6 +620,14 @@ describe('PHP translation requests', function()
       targets = case[4] or { comment = true, string = false },
     })
   end
+
+  check('insert at the end of a recovered comment', {
+    flows = { 'CursorHoldI' },
+    lines = { xml, "<?php echo $x #?? 'a?><?php", '// 本文', '?>' },
+    row = 3,
+    eol = true,
+    hover = '本文',
+  })
 
   check('multiple shortened comments before a string', {
     profiles = php_profiles,
