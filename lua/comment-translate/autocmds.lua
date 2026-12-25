@@ -1,4 +1,5 @@
 local M = {}
+local buffer_revision = require('comment-translate.buffer_revision')
 
 ---@type table<number, uv_timer_t>
 local hover_timers = {}
@@ -13,11 +14,13 @@ local manual_hover_refs = {
 
 function M.after_autocmds(callback)
   local function run()
-    if vim.fn.state('x') ~= '' then
-      vim.defer_fn(run, 10)
-    else
-      callback()
-    end
+    require('comment-translate.config').after_setup(function()
+      if vim.fn.state('x') ~= '' then
+        vim.defer_fn(run, 10)
+      else
+        callback()
+      end
+    end)
   end
   vim.schedule(run)
 end
@@ -97,34 +100,39 @@ function M.setup_hover(config, parser, translate, ui)
       local timer = uv.new_timer()
       hover_timers[bufnr] = timer
 
+      local winid = vim.api.nvim_get_current_win()
+      local cursor = vim.api.nvim_win_get_cursor(winid)
+      local same_revision = buffer_revision.capture(bufnr)
+      local function is_current()
+        return hover_timers[bufnr] == timer
+          and settings == config.config
+          and settings.hover.enabled
+          and settings.hover.auto
+          and vim.api.nvim_get_current_win() == winid
+          and vim.api.nvim_get_current_buf() == bufnr
+          and same_revision()
+          and vim.deep_equal(vim.api.nvim_win_get_cursor(winid), cursor)
+      end
+
       timer:start(config.config.hover.delay, 0, function()
         M.after_autocmds(function()
           local ok = pcall(function()
-            if
-              config.config.hover.enabled
-              and config.config.hover.auto
-              and hover_timers[bufnr] == timer
-              and vim.api.nvim_get_current_buf() == bufnr
-            then
-              if is_hover_context(ui) then
-                return
-              end
-              local text, _ = parser.get_text_at_cursor()
-              if text then
-                translate.translate(text, nil, nil, function(result)
-                  if
-                    result
-                    and config.config.hover.enabled
-                    and config.config.hover.auto
-                    and hover_timers[bufnr] == timer
-                  then
-                    ui.hover.show(result)
-                  end
-                end)
-              else
-                ui.hover.close()
-              end
+            if not is_current() or is_hover_context(ui) then
+              return
             end
+            local text, _ = parser.get_text_at_cursor()
+            if not is_current() then
+              return
+            end
+            if not text then
+              ui.hover.close()
+              return
+            end
+            translate.translate(text, nil, nil, function(result)
+              if result and is_current() then
+                ui.hover.show(result)
+              end
+            end)
           end)
           if not ok then
             vim.notify('comment-translate: hover error', vim.log.levels.DEBUG)
@@ -306,6 +314,9 @@ function M.show_hover_on_demand()
 
   local is_current = refs.ui.hover.begin_manual_request()
   local text, _ = refs.parser.get_text_at_cursor()
+  if refs.config.translation_error() or not is_current() then
+    return
+  end
   if not text then
     vim.notify('No comment or string found', vim.log.levels.INFO)
     return

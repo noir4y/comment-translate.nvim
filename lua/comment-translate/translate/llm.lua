@@ -1,32 +1,7 @@
 local M = {}
-local cache = require('comment-translate.translate.cache')
+local request = require('comment-translate.translate.request')
 local curl_config = require('comment-translate.translate.curl_config')
 local utils = require('comment-translate.utils')
-
-local SUPPORTED_PROVIDERS = {
-  openai = true,
-  anthropic = true,
-  gemini = true,
-  ollama = true,
-}
-
----@return boolean, table?
-local function get_plenary_job()
-  local ok, Job = pcall(require, 'plenary.job')
-  if not ok then
-    return false, nil
-  end
-  return true, Job
-end
-
----@return boolean
-local curl_available = nil
-local function check_curl()
-  if curl_available == nil then
-    curl_available = vim.fn.executable('curl') == 1
-  end
-  return curl_available
-end
 
 ---@param provider string
 ---@param llm_config table
@@ -263,170 +238,63 @@ local function build_headers(provider, api_key)
   return headers
 end
 
----@param text string
----@param target_lang string
----@param source_lang? string
----@param callback fun(result: string?)
-function M.translate(text, target_lang, source_lang, callback)
-  if not callback then
-    error('callback is required')
-  end
-
-  local config = require('comment-translate.config')
-  local settings = config.config
+M.translate = request.backend('llm', function(settings)
   local llm_config = settings.llm
-  local provider = llm_config.provider or 'openai'
+  local provider = llm_config.provider
   local model = llm_config.model
   local endpoint = resolve_endpoint(provider, llm_config)
   local system_prompt = llm_config.system_prompt
     or 'You are a translation engine. Return only the translated text. Do not add explanations.'
-  local normalized_target_lang = utils.normalize_lang_code(target_lang)
-  local normalized_source_lang = source_lang and utils.normalize_lang_code(source_lang) or 'auto'
-  local namespace = cache.namespace({ 'llm', provider, model, endpoint, system_prompt })
-  local cached = cache.get(text, normalized_target_lang, normalized_source_lang, namespace)
-  if cached then
-    vim.schedule(function()
-      callback(cached)
-    end)
-    return
+
+  local function build(text, target_lang, source_lang)
+    if not endpoint:lower():match('^https://') and not utils.is_loopback_endpoint(endpoint) then
+      return nil,
+        'Use HTTPS for llm.endpoint. HTTP is allowed only for localhost, 127.0.0.1, or [::1].'
+    end
+
+    local api_key = resolve_api_key(provider, llm_config)
+    if provider ~= 'ollama' and not api_key then
+      return nil, 'LLM API key is missing for provider ' .. provider
+    end
+
+    local user_prompt = string.format(
+      'Translate the following text from %s to %s. Return only translated text.\n\n%s',
+      source_lang,
+      target_lang,
+      text
+    )
+    local payload = build_payload(provider, model, system_prompt, user_prompt)
+    local headers = build_headers(provider, api_key)
+
+    local request_body = vim.fn.json_encode(payload)
+
+    local request_config_lines = {
+      'silent',
+      'show-error',
+      'fail',
+      curl_config.option('max-time', tostring(llm_config.timeout)),
+      curl_config.option('request', 'POST'),
+    }
+
+    for _, header in ipairs(headers) do
+      table.insert(request_config_lines, curl_config.option('header', header))
+    end
+
+    table.insert(request_config_lines, curl_config.option('data-raw', request_body))
+    table.insert(request_config_lines, curl_config.option('url', endpoint))
+
+    return curl_config.build(request_config_lines)
   end
 
-  if utils.is_empty(text) then
-    vim.schedule(function()
-      callback('')
-    end)
-    return
-  end
-
-  if #text > settings.max_length then
-    vim.schedule(function()
-      callback(nil)
-    end)
-    return
-  end
-
-  if not SUPPORTED_PROVIDERS[provider] then
-    vim.schedule(function()
-      vim.notify(
-        'comment-translate: Unsupported LLM provider: ' .. tostring(provider),
-        vim.log.levels.ERROR
-      )
-      callback(nil)
-    end)
-    return
-  end
-
-  if not endpoint:lower():match('^https://') and not utils.is_loopback_endpoint(endpoint) then
-    vim.schedule(function()
-      vim.notify(
-        'comment-translate: Use HTTPS for llm.endpoint. '
-          .. 'HTTP is allowed only for localhost, 127.0.0.1, or [::1].',
-        vim.log.levels.ERROR
-      )
-      callback(nil)
-    end)
-    return
-  end
-
-  local api_key = resolve_api_key(provider, llm_config)
-  if provider ~= 'ollama' and not api_key then
-    vim.schedule(function()
-      vim.notify(
-        'comment-translate: LLM API key is missing for provider ' .. provider,
-        vim.log.levels.ERROR
-      )
-      callback(nil)
-    end)
-    return
-  end
-
-  if not check_curl() then
-    vim.schedule(function()
-      vim.notify('comment-translate: curl is required for translation', vim.log.levels.ERROR)
-      callback(nil)
-    end)
-    return
-  end
-
-  local ok, Job = get_plenary_job()
-  if not ok then
-    vim.schedule(function()
-      vim.notify(
-        'comment-translate: plenary.nvim is required for translation',
-        vim.log.levels.ERROR
-      )
-      callback(nil)
-    end)
-    return
-  end
-
-  local user_prompt = string.format(
-    'Translate the following text from %s to %s. Return only translated text.\n\n%s',
-    normalized_source_lang,
-    normalized_target_lang,
-    text
-  )
-  local payload = build_payload(provider, model, system_prompt, user_prompt)
-  local headers = build_headers(provider, api_key)
-
-  local request_body = vim.fn.json_encode(payload)
-
-  local request_config_lines = {
-    'silent',
-    'show-error',
-    'fail',
-    curl_config.option('max-time', tostring(llm_config.timeout)),
-    curl_config.option('request', 'POST'),
-  }
-
-  for _, header in ipairs(headers) do
-    table.insert(request_config_lines, curl_config.option('header', header))
-  end
-
-  table.insert(request_config_lines, curl_config.option('data-raw', request_body))
-  table.insert(request_config_lines, curl_config.option('url', endpoint))
-
-  Job:new({
-    command = 'curl',
-    args = { '--config', '-' },
-    writer = curl_config.build(request_config_lines),
-    on_stderr = function() end,
-    on_exit = function(j, exit_code)
-      vim.schedule(function()
-        if settings ~= config.config then
-          callback(nil)
-          return
-        end
-        if exit_code ~= 0 then
-          vim.notify('comment-translate: LLM translation failed (curl error)', vim.log.levels.WARN)
-          callback(nil)
-          return
-        end
-
-        local result = table.concat(j:result(), '')
-        if not result or result == '' then
-          callback(nil)
-          return
-        end
-
-        local parse_ok, json = pcall(vim.fn.json_decode, result)
-        if not parse_ok or not json then
-          vim.notify('comment-translate: Failed to parse LLM response', vim.log.levels.WARN)
-          callback(nil)
-          return
-        end
-
-        local translated_text = extract_translated_text(provider, json)
-        if not translated_text or translated_text == '' then
-          callback(nil)
-          return
-        end
-
-        cache.set(text, translated_text, normalized_target_lang, normalized_source_lang, namespace)
-        callback(translated_text)
-      end)
+  return {
+    namespace = { 'llm', provider, model, endpoint, system_prompt },
+    build = build,
+    extract = function(json)
+      return extract_translated_text(provider, json)
     end,
-  }):start()
-end
+    curl_error = 'LLM translation failed (curl error)',
+    parse_error = 'Failed to parse LLM response',
+  }
+end)
 
 return M

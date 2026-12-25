@@ -91,6 +91,555 @@ describe('translation work across setup', function()
     package.loaded['plenary.job'] = original_job
   end)
 
+  describe('translation destinations', function()
+    local original_key, original_notify, original_loader
+
+    before_each(function()
+      original_key, original_notify = vim.env.OPENAI_API_KEY, vim.notify
+      original_loader = package.preload['plenary.job']
+      vim.env.OPENAI_API_KEY = 'fixture-key'
+      vim.notify = function() end
+    end)
+
+    after_each(function()
+      vim.env.OPENAI_API_KEY, vim.notify = original_key, original_notify
+      package.preload['plenary.job'] = original_loader
+    end)
+
+    local function expect_llm(index, endpoint)
+      assert.equals(index, #attempts)
+      assert.equals(index, #jobs)
+      assert.is_true(attempts[index] == '日本語')
+      local writer = jobs[index].opts.writer
+      assert.is_true(writer:find(endpoint, 1, true) ~= nil)
+      local body = vim.json.decode(vim.json.decode(writer:match('data%-raw = ([^\n]+)')))
+      local prompt =
+        'Translate the following text from auto to ja. Return only translated text.\n\n日本語'
+      assert.is_true(body.messages[2].content == prompt)
+    end
+
+    for _, service in ipairs({ 'google', 'ollama' }) do
+      it('stops ' .. service .. ' if loading plenary.job disables translation', function()
+        local settings = service == 'ollama' and ollama(false) or { cache = { enabled = false } }
+        plugin.setup(settings)
+        local fake = package.loaded['plenary.job']
+        package.loaded['plenary.job'] = nil
+        package.preload['plenary.job'] = function()
+          vim.api.nvim_exec_autocmds('User', { pattern = 'LoadTranslationJob' })
+          return fake
+        end
+        local disabled = false
+        vim.api.nvim_create_autocmd('User', {
+          pattern = 'LoadTranslationJob',
+          once = true,
+          callback = function()
+            plugin.setup({ translate_service = 'unsupported', cache = { enabled = false } })
+            disabled = true
+          end,
+        })
+        vim.cmd.CommentTranslateHover()
+        flush()
+        assert.is_true(disabled)
+        assert.equals(1, #attempts)
+        assert.is_true(attempts[1] == '日本語')
+        assert.equals(0, #jobs)
+        vim.cmd.CommentTranslateHover()
+        assert.equals(1, #attempts)
+        assert.equals(0, #jobs)
+      end)
+    end
+
+    it('does not start a job if its constructor replaces the configuration', function()
+      plugin.setup(ollama(false))
+      local fake = package.loaded['plenary.job']
+      local new = fake.new
+      function fake:new(opts)
+        local job = new(self, opts)
+        plugin.setup({ cache = { enabled = false } })
+        return job
+      end
+      vim.cmd.CommentTranslateHover()
+      flush()
+      assert.equals(1, #attempts)
+      assert.is_true(attempts[1] == '日本語')
+      assert.equals(0, #jobs)
+    end)
+
+    local function on_entry_during_notice(level, callback)
+      other = buffer()
+      vim.api.nvim_set_current_buf(bufnr)
+      vim.api.nvim_create_autocmd('BufEnter', {
+        buffer = other,
+        once = true,
+        callback = callback,
+      })
+      vim.notify = function(_, severity)
+        if severity == level then
+          vim.api.nvim_set_current_buf(other)
+        end
+      end
+    end
+
+    it('sends a deferred batch only to the provider selected during a warning', function()
+      on_entry_during_notice(vim.log.levels.WARN, function()
+        local settings = ollama(true)
+        settings.target_language = 'ja'
+        plugin.setup(settings)
+      end)
+      plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+      flush()
+      expect_llm(1, 'http://localhost:11434/api/chat')
+    end)
+
+    it('waits for the last setup when a warning defers work into another window change', function()
+      local src = vim.api.nvim_get_current_win()
+      plugin.setup(ollama(false))
+      hover.show('popup')
+      vim.api.nvim_set_current_win(hover.winid())
+      vim.api.nvim_set_current_win(src)
+      vim.api.nvim_set_current_win(hover.winid())
+      vim.notify = flush
+      plugin.setup({ hover = { enabled = false }, cache = { enabled = false, max_entries = 0 } })
+      vim.api.nvim_create_autocmd('WinEnter', {
+        buffer = bufnr,
+        once = true,
+        callback = function()
+          plugin.setup({ immersive = { enabled = true }, cache = { enabled = false } })
+          flush()
+        end,
+      })
+      vim.api.nvim_create_autocmd('BufEnter', {
+        buffer = bufnr,
+        once = true,
+        callback = function()
+          local settings = ollama(true)
+          settings.target_language = 'ja'
+          plugin.setup(settings)
+        end,
+      })
+      vim.api.nvim_set_current_win(src)
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+      assert.is_true(vim.wait(1000, function()
+        return #jobs > 0
+      end))
+      expect_llm(1, 'http://localhost:11434/api/chat')
+    end)
+
+    for _, event in ipairs({ 'BufEnter', 'BufWritePost' }) do
+      it('resumes the ' .. event .. ' update when a warning handler raises an error', function()
+        vim.api.nvim_buf_set_lines(bufnr, 2, 3, false, { '-- 日本語' })
+        local settings = ollama(true)
+        settings.target_language = 'ja'
+        plugin.setup(settings)
+        expect_llm(1, 'http://localhost:11434/api/chat')
+        finish(1)
+        assert.equals(1, marks(bufnr))
+        expect_llm(2, 'http://localhost:11434/api/chat')
+        vim.notify = function(_, level)
+          if level == vim.log.levels.WARN then
+            if event == 'BufEnter' then
+              other = vim.api.nvim_create_buf(false, true)
+              vim.api.nvim_set_current_buf(other)
+              vim.api.nvim_set_current_buf(bufnr)
+            else
+              vim.api.nvim_exec_autocmds(event, { buffer = bufnr })
+            end
+            plugin.setup({ hover = { delay = 'invalid' } })
+          end
+        end
+        assert.has_error(function()
+          plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+        end)
+        expect_llm(2, 'http://localhost:11434/api/chat')
+        finish(2)
+        expect_llm(3, 'http://localhost:11434/api/chat')
+        finish(3)
+        expect_llm(4, 'http://localhost:11434/api/chat')
+        finish(4)
+        assert.equals(2, marks(bufnr))
+      end)
+    end
+
+    it('stops the previous batch before a validation warning can resume it', function()
+      local settings = ollama(true)
+      settings.target_language = 'ja'
+      plugin.setup(settings)
+      expect_llm(1, 'http://localhost:11434/api/chat')
+      local warned = false
+      vim.notify = function(_, level)
+        if level == vim.log.levels.WARN then
+          warned = true
+          finish(1)
+        end
+      end
+      plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+      assert.is_true(warned)
+      flush()
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+      assert.equals(0, marks(bufnr))
+    end)
+
+    it('blocks a pending automatic hover during a validation warning', function()
+      local settings = ollama(false)
+      settings.hover = { delay = 1 }
+      plugin.setup(settings)
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+      vim.notify = function(_, level)
+        if level == vim.log.levels.WARN then
+          vim.wait(50, function()
+            return #attempts > 0
+          end)
+        end
+      end
+      plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+      flush()
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+    end)
+
+    it('honors an immersive stop during a rejected setup', function()
+      local settings = ollama(true)
+      settings.target_language = 'ja'
+      plugin.setup(settings)
+      expect_llm(1, 'http://localhost:11434/api/chat')
+      vim.notify = function(_, level)
+        if level == vim.log.levels.WARN then
+          vim.cmd.CommentTranslateToggle()
+          finish(1)
+          plugin.setup({ hover = { delay = 'invalid' } })
+        end
+      end
+      assert.has_error(function()
+        plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+      end)
+      flush()
+      assert.is_false(commands.is_immersive_globally_enabled())
+      assert.equals(0, marks(bufnr))
+      expect_llm(1, 'http://localhost:11434/api/chat')
+    end)
+
+    for _, phase in ipairs({ 'before dispatch', 'before display', 'unchanged' }) do
+      it('checks the automatic hover source after a rejected setup (' .. phase .. ')', function()
+        local settings = ollama(false)
+        settings.hover = { delay = 1 }
+        settings.target_language = 'ja'
+        plugin.setup(settings)
+        if phase == 'before dispatch' then
+          vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { 'local x = 1' })
+        end
+        vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+        if phase ~= 'before dispatch' then
+          assert.is_true(vim.wait(1000, function()
+            return #jobs > 0
+          end))
+          expect_llm(1, 'http://localhost:11434/api/chat')
+        end
+        vim.notify = function(_, level)
+          if level == vim.log.levels.WARN then
+            if phase == 'before dispatch' then
+              vim.wait(50, function()
+                return #attempts > 0
+              end)
+              vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { '-- 日本語' })
+            else
+              finish(1)
+              if phase == 'before display' then
+                vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { 'local x = 1' })
+              end
+            end
+            plugin.setup({ hover = { delay = 'invalid' } })
+          end
+        end
+        assert.has_error(function()
+          plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+        end)
+        if phase == 'before display' then
+          vim.cmd.CommentTranslateHover()
+        end
+        flush()
+        if phase == 'before dispatch' then
+          assert.equals(0, #attempts)
+          assert.equals(0, #jobs)
+        else
+          expect_llm(1, 'http://localhost:11434/api/chat')
+          assert.equals(phase == 'unchanged', hover.winid() ~= nil)
+        end
+      end)
+    end
+
+    it('keeps translation stopped when a warning triggers an invalid setup', function()
+      on_entry_during_notice(vim.log.levels.WARN, function()
+        local settings = ollama(true)
+        settings.llm.provider = 'olama'
+        plugin.setup(settings)
+      end)
+      plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+      assert.equals(other, vim.api.nvim_get_current_buf())
+      vim.cmd.CommentTranslateHover()
+      flush()
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+    end)
+
+    it('respects a toggle after recovery during a destination error', function()
+      on_entry_during_notice(vim.log.levels.ERROR, function()
+        plugin.setup(ollama(true))
+        vim.cmd.CommentTranslateToggle()
+      end)
+      plugin.setup({ translate_service = 'llmm', cache = { enabled = false } })
+      assert.equals(other, vim.api.nvim_get_current_buf())
+      flush()
+      assert.is_false(commands.is_immersive_globally_enabled())
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+    end)
+
+    for name, rejected_setup in pairs({
+      ['option validation throws'] = function()
+        plugin.setup({ hover = { delay = 'invalid' } })
+      end,
+      ['a warning handler raises a validation error'] = function()
+        vim.notify = function(_, level)
+          if level == vim.log.levels.WARN then
+            plugin.setup({ hover = { delay = 'invalid' } })
+          end
+        end
+        plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+      end,
+    }) do
+      it('keeps inline translations and the original provider when ' .. name, function()
+        vim.api.nvim_buf_set_lines(bufnr, 1, -1, false, {})
+        local settings = ollama(true)
+        settings.target_language = 'ja'
+        plugin.setup(settings)
+        expect_llm(1, 'http://localhost:11434/api/chat')
+        finish(1)
+        assert.equals(1, marks(bufnr))
+        assert.has_error(rejected_setup)
+        assert.equals(1, marks(bufnr))
+        vim.cmd.CommentTranslateUpdate()
+        expect_llm(2, 'http://localhost:11434/api/chat')
+      end)
+    end
+
+    it('keeps a pending manual hover when option validation throws', function()
+      local settings = ollama(false)
+      settings.target_language = 'ja'
+      plugin.setup(settings)
+      vim.cmd.CommentTranslateHover()
+      expect_llm(1, 'http://localhost:11434/api/chat')
+      assert.has_error(function()
+        plugin.setup({ hover = { delay = 'invalid' } })
+      end)
+      finish(1)
+      assert.is_not_nil(hover.winid())
+    end)
+
+    for name, mode in pairs({
+      ['resumes manual hover after a rejected setup'] = 'manual',
+      ['resumes the batch after a rejected setup'] = 'immersive',
+      ['discards a deferred hover if another setup succeeds'] = 'retry',
+    }) do
+      it(name, function()
+        vim.api.nvim_buf_set_lines(bufnr, 2, 3, false, { '-- 日本語' })
+        local settings = ollama(mode == 'immersive')
+        settings.target_language = 'ja'
+        plugin.setup(settings)
+        if mode ~= 'immersive' then
+          vim.cmd.CommentTranslateHover()
+        end
+        expect_llm(1, 'http://localhost:11434/api/chat')
+        vim.notify = function(_, level)
+          if level == vim.log.levels.WARN then
+            finish(1)
+            plugin.setup({ hover = { delay = 'invalid' } })
+          end
+        end
+        assert.has_error(function()
+          plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+        end)
+        if mode == 'retry' then
+          vim.notify = flush
+          plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+        end
+        flush()
+        if mode == 'retry' then
+          assert.is_nil(hover.winid())
+          expect_llm(1, 'http://localhost:11434/api/chat')
+        elseif mode == 'manual' then
+          assert.is_not_nil(hover.winid())
+          expect_llm(1, 'http://localhost:11434/api/chat')
+        else
+          assert.equals(1, marks(bufnr))
+          expect_llm(2, 'http://localhost:11434/api/chat')
+        end
+      end)
+    end
+
+    it('keeps Google available with an unused unsupported provider', function()
+      plugin.setup({ llm = { provider = 'olama' }, cache = { enabled = false } })
+      vim.cmd.CommentTranslateHover()
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+      assert.is_true(attempts[1] == '日本語')
+      local writer = jobs[1].opts.writer
+      assert.is_true(writer:find('https://translate.googleapis.com/', 1, true) ~= nil)
+      assert.is_true(writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+    end)
+
+    for name, options in pairs({
+      ['non-string service'] = { translate_service = false },
+      ['non-string provider'] = { translate_service = 'llm', llm = { provider = false } },
+      ['invalid service and delay'] = { translate_service = 'llmm', hover = { delay = 'invalid' } },
+    }) do
+      it('does not reuse the previous destination for ' .. name, function()
+        plugin.setup(ollama(false))
+        options.cache = { enabled = false }
+        plugin.setup(options)
+        vim.cmd.CommentTranslateHover()
+        assert.equals(0, #attempts)
+        assert.equals(0, #jobs)
+      end)
+    end
+
+    for name, options in pairs({
+      ['the configuration error'] = { translate_service = 'llmm' },
+      ['a validation warning'] = { cache = { max_entries = 0 } },
+    }) do
+      it('discards a queued cache hit before reporting ' .. name, function()
+        plugin.setup({})
+        vim.cmd.CommentTranslateHover()
+        finish(1)
+        hover.close()
+        vim.cmd.CommentTranslateHover()
+        vim.notify = flush
+        plugin.setup(options)
+        flush()
+        assert.is_nil(hover.winid())
+        assert.equals(1, #jobs)
+      end)
+    end
+
+    it('discards the selection when leaving Visual mode changes the destination', function()
+      plugin.setup(ollama(false))
+      vim.cmd('normal! viw')
+      vim.api.nvim_create_autocmd('ModeChanged', {
+        pattern = 'v:n',
+        once = true,
+        callback = function()
+          plugin.setup({ translate_service = 'llmm', cache = { enabled = false } })
+        end,
+      })
+      commands.replace_selection()
+      assert.equals(0, #attempts)
+      assert.equals(0, #jobs)
+    end)
+
+    it('does not replace a selection with a result received during a warning', function()
+      local settings = ollama(false)
+      settings.target_language = 'ja'
+      plugin.setup(settings)
+      vim.cmd('normal! viw')
+      commands.replace_selection()
+      expect_llm(1, 'http://localhost:11434/api/chat')
+      local tick = vim.b.changedtick
+      vim.notify = function(_, level)
+        if level == vim.log.levels.WARN then
+          finish(1)
+        end
+      end
+      plugin.setup({ cache = { enabled = false, max_entries = 0 } })
+      flush()
+      assert.equals(tick, vim.b.changedtick)
+    end)
+
+    for _, case in ipairs({
+      {
+        field = 'translate_service',
+        invalid = { translate_service = 'llmm' },
+        endpoint = 'https://api.openai.com/v1/chat/completions',
+      },
+      {
+        field = 'llm.provider',
+        invalid = { translate_service = 'llm', llm = { provider = 'olama' } },
+        recovery = { provider = 'ollama', model = 'fixture' },
+        endpoint = 'http://localhost:11434/api/chat',
+      },
+    }) do
+      local function invalid()
+        return vim.tbl_extend('force', case.invalid, {
+          hover = { delay = 1 },
+          immersive = { enabled = true },
+          cache = { enabled = false },
+        })
+      end
+
+      it('blocks automatic and manual requests with an unsupported ' .. case.field, function()
+        plugin.setup(invalid())
+        for _, event in ipairs({ 'CursorHold', 'CursorHoldI' }) do
+          vim.api.nvim_exec_autocmds(event, { buffer = bufnr })
+          vim.wait(50, function()
+            return #attempts > 0
+          end)
+        end
+        vim.cmd.CommentTranslateHover()
+        commands.hover_translate_on_demand()
+        vim.cmd('normal! viw')
+        commands.replace_selection()
+        vim.cmd('normal! \27')
+        vim.cmd.CommentTranslateUpdate()
+        vim.cmd.CommentTranslateToggle()
+        vim.cmd.CommentTranslateToggle()
+        other = buffer()
+        vim.api.nvim_exec_autocmds('BufWritePost', { buffer = other })
+        flush()
+        assert.equals(0, #attempts)
+        assert.equals(0, #jobs)
+      end)
+
+      it(
+        'cancels pending work on invalid ' .. case.field .. ' and resumes on valid setup',
+        function()
+          plugin.setup({
+            immersive = { enabled = true },
+            hover = { delay = 1 },
+            cache = { enabled = false },
+          })
+          assert.equals(1, #attempts)
+          assert.equals(1, #jobs)
+          assert.is_true(attempts[1] == '日本語')
+          assert.is_true(jobs[1].opts.writer:match('data%-urlencode = "q=(.-)"') == '日本語')
+          vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+          vim.notify = function()
+            vim.wait(50, function()
+              return #attempts > 1
+            end)
+          end
+          local options = invalid()
+          options.hover.unknown = true
+          plugin.setup(options)
+          finish(1)
+          assert.equals(1, #attempts)
+          assert.equals(1, #jobs)
+          assert.equals(0, marks(bufnr))
+
+          plugin.setup({
+            translate_service = 'llm',
+            llm = case.recovery,
+            target_language = 'ja',
+            immersive = { enabled = true },
+            cache = { enabled = false },
+          })
+          expect_llm(2, case.endpoint)
+        end
+      )
+    end
+  end)
+
   for _, service in ipairs({ 'google', 'ollama' }) do
     it('keeps a late ' .. service .. ' response out of the new cache', function()
       local settings = service == 'ollama' and ollama(false) or {}

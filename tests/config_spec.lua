@@ -1,12 +1,17 @@
 ---@diagnostic disable: undefined-global
 describe('config', function()
-  local config
+  local config, original_notify
 
   before_each(function()
+    original_notify = vim.notify
     -- Reset module cache
     package.loaded['comment-translate.config'] = nil
     config = require('comment-translate.config')
     config.reset()
+  end)
+
+  after_each(function()
+    vim.notify = original_notify
   end)
 
   describe('setup', function()
@@ -71,26 +76,30 @@ describe('config', function()
       config.setup({})
 
       assert.is_not_nil(config.config)
+      assert.equals('google', config.config.translate_service)
+      assert.equals('openai', config.config.llm.provider)
       assert.is_not_nil(config.config.hover)
       assert.is_not_nil(config.config.immersive)
     end)
 
-    it('should fallback unsupported translate_service to google', function()
-      config.setup({
-        translate_service = 'invalid-service',
-      })
+    it('reports unsupported destinations without echoing or rewriting the value', function()
+      local notices = {}
+      vim.notify = function(message)
+        notices[#notices + 1] = message
+      end
+      local service = { translate_service = 'invalid-service' }
+      local provider = { translate_service = 'llm', llm = { provider = 'invalid-provider' } }
+      config.setup(service)
+      config.setup(provider)
 
-      assert.equals('google', config.config.translate_service)
-    end)
-
-    it('should fallback unsupported llm.provider to openai', function()
-      config.setup({
-        llm = {
-          provider = 'invalid-provider',
-        },
-      })
-
-      assert.equals('openai', config.config.llm.provider)
+      assert.equals(2, #notices)
+      for i, name in ipairs({ 'translate_service', 'llm.provider' }) do
+        assert.is_true(notices[i]:find(name, 1, true) ~= nil)
+        assert.is_true(notices[i]:find('setup', 1, true) ~= nil)
+        assert.is_nil(notices[i]:find('invalid-', 1, true))
+      end
+      assert.equals('invalid-service', service.translate_service)
+      assert.equals('invalid-provider', provider.llm.provider)
     end)
   end)
 

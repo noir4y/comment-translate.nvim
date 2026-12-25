@@ -1,0 +1,129 @@
+local M = {}
+local utils = require('comment-translate.utils')
+
+local function read_response(job, exit_code, request)
+  if exit_code ~= 0 then
+    vim.notify('comment-translate: ' .. request.curl_error, vim.log.levels.WARN)
+    return nil
+  end
+
+  local result = table.concat(job:result(), '')
+  if result == '' then
+    return nil
+  end
+  local ok, json = pcall(vim.fn.json_decode, result)
+  if not ok or not json then
+    vim.notify('comment-translate: ' .. request.parse_error, vim.log.levels.WARN)
+    return nil
+  end
+
+  local translated = request.extract(json)
+  if translated and translated ~= '' then
+    return translated
+  end
+end
+
+function M.backend(service, prepare)
+  local cache = require('comment-translate.translate.cache')
+  local curl_available
+
+  ---@param text string
+  ---@param target_lang string
+  ---@param source_lang? string
+  ---@param callback fun(result: string?)
+  return function(text, target_lang, source_lang, callback)
+    if not callback then
+      error('callback is required')
+    end
+    local config = require('comment-translate.config')
+    local settings = config.config
+
+    local function schedule(deliver)
+      vim.schedule(function()
+        config.after_setup(function()
+          if settings ~= config.config then
+            callback(nil)
+            return
+          end
+          deliver()
+        end)
+      end)
+    end
+
+    local function finish(result, err)
+      schedule(function()
+        if err then
+          vim.notify('comment-translate: ' .. err, vim.log.levels.ERROR)
+        end
+        callback(result)
+      end)
+    end
+
+    local err = config.translation_error(service)
+    if err then
+      return finish(nil, service == 'llm' and err or nil)
+    end
+
+    target_lang = utils.normalize_lang_code(target_lang)
+    source_lang = utils.normalize_lang_code(source_lang or 'auto')
+    local request = prepare(settings)
+    local namespace = cache.namespace(request.namespace)
+    local cached = cache.get(text, target_lang, source_lang, namespace)
+    if cached then
+      return finish(cached)
+    end
+    if utils.is_empty(text) then
+      return finish('')
+    end
+    if #text > settings.max_length then
+      return finish(nil)
+    end
+
+    local writer, build_error = request.build(text, target_lang, source_lang)
+    if not writer then
+      return finish(nil, build_error)
+    end
+    if curl_available == nil then
+      curl_available = vim.fn.executable('curl') == 1
+    end
+    if not curl_available then
+      return finish(nil, 'curl is required for translation')
+    end
+
+    local function is_current()
+      return settings == config.config and not config.translation_error(service)
+    end
+
+    local ok, Job = pcall(require, 'plenary.job')
+    if not ok then
+      return finish(nil, 'plenary.nvim is required for translation')
+    end
+    if not is_current() then
+      return finish(nil)
+    end
+
+    local job = Job:new({
+      command = 'curl',
+      args = { '--config', '-' },
+      writer = writer,
+      on_stderr = function() end,
+      on_exit = function(j, exit_code)
+        schedule(function()
+          local result = read_response(j, exit_code, request)
+          if not result or not is_current() then
+            callback(nil)
+            return
+          end
+          cache.set(text, result, target_lang, source_lang, namespace)
+          callback(result)
+        end)
+      end,
+    })
+    if not is_current() then
+      return finish(nil)
+    end
+    job:start()
+  end
+end
+
+return M

@@ -124,6 +124,9 @@ end
 function M.hover_translate()
   local is_current = ui.hover.begin_manual_request()
   local text, _ = parser.get_text_at_cursor()
+  if config.translation_error() or not is_current() then
+    return
+  end
   if not text then
     ui.hover.close()
     vim.notify('No comment or string found', vim.log.levels.INFO)
@@ -203,6 +206,10 @@ local function get_visual_selection_range()
 end
 
 function M.replace_selection()
+  if config.translation_error() then
+    return
+  end
+  local settings = config.config
   local mode = vim.fn.mode()
   local visual_mode = mode:match('[vV\22]') and mode or vim.fn.visualmode()
   local bufnr, start_line, start_col, end_line, end_col_excl
@@ -232,13 +239,15 @@ function M.replace_selection()
     text = table.concat(lines, '\n')
   end
 
+  if settings ~= config.config then
+    return
+  end
   if not text or text == '' then
     vim.notify('Selected text is empty', vim.log.levels.WARN)
     return
   end
 
   local changedtick = vim.b[bufnr].changedtick
-  local settings = config.config
 
   translate.translate(text, nil, nil, function(result)
     if settings ~= config.config then
@@ -289,6 +298,9 @@ function M.toggle_immersive(bufnr)
   local state = get_state(bufnr)
 
   if not immersive_global_enabled and not state.enabled then
+    if config.translation_error() then
+      return
+    end
     immersive_global_enabled = true
     M.enable_immersive(bufnr)
     vim.notify('Immersive translation enabled (globally)', vim.log.levels.INFO)
@@ -345,7 +357,7 @@ function M.update_immersive(bufnr)
   local index = 1
 
   local function process_next()
-    if not is_current() then
+    if not is_current() or config.translation_error() then
       return
     end
 
@@ -371,6 +383,9 @@ function M.update_immersive(bufnr)
     end)
   end
 
+  if config.is_configuring() then
+    M.defer_immersive()
+  end
   if pending_starts then
     pending_starts[bufnr] = process_next
   else

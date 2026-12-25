@@ -93,6 +93,7 @@ disable a mapping, see `:help comment-translate-keymaps`.
 
 - Hover uses `targets.comment` and `targets.string`. Both default to `true`.
   Automatic hover can send text after `CursorHold` or `CursorHoldI`.
+  Editing or reloading the buffer cancels a pending hover.
 - Immersive mode translates comments only. It starts in the current buffer
   and can send comments as you enter or save other buffers.
 - Visual replacement sends the selection independently of the target settings.
@@ -110,12 +111,23 @@ See `:help comment-translate-parsing` for language-specific limits and
 ### Reconfiguring translation
 
 Each `setup()` call starts with the defaults. Omitting `translate_service`
-selects Google again. Enabling immersive mode with comments enabled can
-send text to the new service immediately. A buffer event can also trigger a
-request before your autocommand switches services.
+selects Google. If you select `'llm'` and omit `llm.provider`, the plugin
+uses OpenAI.
 
-Reconfiguration cancels pending work and ignores late results. Requests
-already sent can finish. See `:help comment-translate-reconfigure`.
+If you specify an unsupported service or an unsupported provider for
+`'llm'`, the plugin reports the option and stops all translation. It sends
+no new requests to the previous service or a default service. Correct the
+option and call `setup()` again to resume translation.
+
+Enabling immersive mode with comments enabled can send text to the new
+service immediately. A buffer event can also trigger a request before your
+autocommand switches services.
+
+Applying a configuration cancels pending work. Requests already sent can
+finish, but the plugin discards late results without caching them.
+If the destination is valid and the plugin rejects another option during
+validation, the previous configuration stays active.
+See `:help comment-translate-reconfigure`.
 
 ## LLM provider examples
 

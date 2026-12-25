@@ -151,13 +151,18 @@ function M.check()
 
     local config = require('comment-translate.config')
     if config.config then
+      local err = config.translation_error()
+      if err then
+        vim.health.error(err, { 'Correct the option and call setup() again' })
+        return
+      end
       loaded_config = config.config
       vim.health.ok('Plugin is configured')
       vim.health.info('Target language: ' .. (config.config.target_language or 'not set'))
       vim.health.info('Translate service: ' .. (config.config.translate_service or 'not set'))
 
       if config.config.translate_service == 'llm' then
-        local provider = (config.config.llm and config.config.llm.provider) or 'openai'
+        local provider = config.config.llm.provider
         vim.health.info('LLM provider: ' .. provider)
 
         if provider == 'ollama' then

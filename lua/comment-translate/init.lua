@@ -32,18 +32,20 @@ local function load_modules()
   return true
 end
 
+local function cancel_pending()
+  ui.hover.cancel_pending()
+  commands.disable_immersive_globally()
+end
+
 ---@param user_config? table
 function M.setup(user_config)
-  if not load_modules() then
+  if not load_modules() or not config.setup(user_config, cancel_pending) then
     return
   end
 
-  config.setup(user_config)
-  commands.disable_immersive_globally()
   commands.setup()
 
   autocmds.setup_hover(config, parser, translate, ui)
-  ui.hover.cancel_pending()
   autocmds.setup_immersive(commands, ui, config.config.immersive.enabled)
 
   if config.config.immersive.enabled then

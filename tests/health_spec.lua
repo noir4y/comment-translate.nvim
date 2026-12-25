@@ -6,7 +6,7 @@ describe('health', function()
   local bufnr
   local health_bufnr
   local original_bufnr
-  local original_health
+  local original_health, original_notify
   local original_get_parser
   local original_treesitter
   local original_has
@@ -60,6 +60,7 @@ describe('health', function()
       info = {},
     }
     original_health = vim.health
+    original_notify = vim.notify
     vim.health = {
       start = function() end,
       ok = function(msg)
@@ -79,6 +80,7 @@ describe('health', function()
 
   after_each(function()
     vim.health = original_health
+    vim.notify = original_notify
     vim.treesitter = original_treesitter
     vim.treesitter.get_parser = original_get_parser
     vim.fn.has = original_has
@@ -214,6 +216,15 @@ describe('health', function()
     assert.is_true(
       contains_message(captured.warn, 'Tree%-sitter API is not available in this Neovim build')
     )
+  end)
+
+  it('reports an unsupported provider without displaying it or asking for a key', function()
+    vim.notify = function() end
+    config.setup({ translate_service = 'llm', llm = { provider = 'invalid-provider' } })
+    health.check()
+    assert.is_true(contains_message(captured.error, 'llm%.provider'))
+    assert.is_false(contains_message(captured.error, 'API key is missing'))
+    assert.is_false(contains_message(captured.info, 'invalid%-provider'))
   end)
 
   it('should report missing api key for llm openai provider', function()
