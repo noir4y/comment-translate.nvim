@@ -560,6 +560,34 @@ describe('translation work across setup', function()
     end)
   end
 
+  it('moves the same popup on the next pause after folding without scrolling', function()
+    plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
+    local source = prepare_scroll()
+    local view = vim.fn.winsaveview()
+    vim.cmd('980,987fold')
+    vim.cmd('normal! zR')
+    vim.fn.winrestview(view)
+    vim.cmd('redraw!')
+    vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+    expect_request(1, 'fixture')
+    finish(1)
+    vim.cmd('redraw!')
+    local float = hover.winid()
+    local before = vim.fn.screenpos(source, 990, 5).row
+    assert.equals(before, vim.api.nvim_win_get_position(float)[1])
+
+    vim.cmd('normal! zM')
+    vim.cmd('redraw!')
+    local row = vim.fn.screenpos(source, 990, 5).row
+    assert.is_true(row > 0 and row < before)
+    assert.equals(view.topline, vim.fn.line('w0'))
+    expect_no_resend('CursorHold', 1)
+    vim.cmd('redraw!')
+    assert.equals(source, vim.api.nvim_get_current_win())
+    assert.equals(float, hover.winid())
+    assert.equals(row, vim.api.nvim_win_get_position(float)[1])
+  end)
+
   for _, entry in ipairs({ 'CommentTranslateHover', 'hover_translate_on_demand' }) do
     it('does not resend the same target while ' .. entry .. ' refreshes it', function()
       plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
