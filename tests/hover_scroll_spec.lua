@@ -7,7 +7,7 @@ describe('open hover on WinScrolled', function()
 
   before_each(function()
     channel = vim.fn.jobstart(
-      { vim.v.progpath, '--embed', '--headless', '--noplugin', '-i', 'NONE', '-u', 'NONE' },
+      { vim.v.progpath, '--embed', '--headless', '--noplugin', '-n', '-i', 'NONE', '-u', 'NONE' },
       { rpc = true }
     )
     exec([[
