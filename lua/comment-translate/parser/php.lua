@@ -177,6 +177,33 @@ local function line_close(raw)
   end
 end
 
+-- A heredoc can contain a comment node outside its body node. A # comment
+-- can also end early in the tree. Exclude uncertain text up to its real end.
+local function comment_bounds(mark, bufnr)
+  local parent = mark:parent()
+  while parent do
+    if parent:type() == 'heredoc' or parent:type() == 'nowdoc' then
+      local er, ec = mark:end_()
+      return { er, ec }
+    end
+    parent = parent:parent()
+  end
+  local row, col = mark:start()
+  local er, ec = mark:end_()
+  if row ~= er then
+    return
+  end
+  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1] or ''
+  if line:sub(col + 1, col + 1) ~= '#' and line:sub(col + 1, col + 2) ~= '//' then
+    return
+  end
+  local close = line:find('?>', col + 1, true)
+  local stop = (close or #line + 1) - 1
+  if ec ~= stop then
+    return ec < stop and { row, stop } or nil, close and stop
+  end
+end
+
 local function scan_php(root, bufnr, spans, recovered)
   local opener, current, transition
   local error_end = 0
@@ -220,11 +247,16 @@ local function scan_php(root, bufnr, spans, recovered)
         break
       end
       transition, opener, current = mark, nil, nil
-    elseif kind == 'comment' and current then
-      local close = line_close(vim.treesitter.get_node_text(mark, bufnr))
+    elseif kind == 'comment' and current and span_at(spans, row, col) then
+      local excluded, close = comment_bounds(mark, bufnr)
       if close then
-        current[3], current[4] = row, col + close - 1
-        return row, current[4] + 2
+        current[3], current[4] = row, excluded and col or close
+        return row, close + 2
+      end
+      if excluded then
+        current[3], current[4] = row, col
+        current = { excluded[1], excluded[2], root = current.root }
+        table.insert(spans, current)
       end
     elseif halt or failed then
       if not opener or halt then
@@ -252,9 +284,9 @@ local function restart_hints(root, bufnr)
       end
       pending = false
     else
-      local close = line_close(vim.treesitter.get_node_text(mark, bufnr))
+      local _, close = comment_bounds(mark, bufnr)
       if close then
-        table.insert(hints, { row, col + close + 1 })
+        table.insert(hints, { row, close + 2 })
       end
     end
   end

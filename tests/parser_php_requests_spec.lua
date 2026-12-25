@@ -428,6 +428,63 @@ describe('PHP translation requests', function()
   later_php('halted compiler after XML', xml .. '<?php __halt_compiler(); ?>', comment)
 
   for _, prefix in ipairs({ { 'XML', xml }, { 'error', incomplete }, { 'blank', '' } }) do
+    check('comment marker at the end of a heredoc / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], '<rss><?php $s = <<<DOC', 'hello', '// 本文', 'DOC;', '?></rss>' },
+      row = 4,
+      at = '本文',
+      targets = { comment = true, string = false },
+    })
+    check('real comment after a heredoc containing a close / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = {
+        prefix[2],
+        '<?php $s = <<<DOC',
+        'hello',
+        '// 非対象??>',
+        'DOC;',
+        '// 本文',
+        '?>',
+      },
+      row = 6,
+      at = '本文',
+      hover = '本文',
+      immersive = '本文',
+    })
+    local hash = '<?php echo $x #?? "非対象"'
+    for _, ending in ipairs({ 'close', 'EOL' }) do
+      check('quoted text in a hash comment / ' .. prefix[1] .. ' / ' .. ending, {
+        profiles = php_profiles,
+        lines = ending == 'close' and { prefix[2], hash .. ' ?>' }
+          or { prefix[2], hash, ';', '?>' },
+        row = 2,
+        at = '非対象',
+        targets = { comment = false, string = true },
+      })
+    end
+    check('real string after a hash comment / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], hash, ';', '$s = "本文";', '?>' },
+      row = 4,
+      at = '本文',
+      hover = '本文',
+      targets = { comment = false, string = true },
+    })
+    local closed = '<?php echo $x #?? "非対象?>markup";'
+    check('markup after a close inside apparent quotes / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], closed, '// 非対象', '<?php echo 3; ?>' },
+      row = 3,
+      at = '非対象',
+    })
+    check('real comment after a close inside apparent quotes / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], closed, '<?php // 本文', '?>' },
+      row = 3,
+      at = '本文',
+      hover = '本文',
+      immersive = '本文',
+    })
     check('function after ' .. prefix[1], {
       profiles = php_profiles,
       lines = { prefix[2], '<rss><?php function f() { /* 本文 */ } ?></rss>' },
