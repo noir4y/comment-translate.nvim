@@ -501,7 +501,7 @@ describe('translation work across setup', function()
   end
 
   local function expect_no_resend(event, count)
-    vim.api.nvim_exec_autocmds(event, { buffer = bufnr })
+    vim.api.nvim_exec_autocmds(event, { buffer = 0 })
     vim.wait(50, function()
       return #jobs > count
     end, 1)
@@ -589,22 +589,51 @@ describe('translation work across setup', function()
   end)
 
   for _, entry in ipairs({ 'CommentTranslateHover', 'hover_translate_on_demand' }) do
+    local function request_manual_hover()
+      if entry == 'CommentTranslateHover' then
+        vim.cmd.CommentTranslateHover()
+      else
+        commands.hover_translate_on_demand()
+      end
+    end
+
     it('does not resend the same target while ' .. entry .. ' refreshes it', function()
       plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
       prepare_scroll()
       vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
       expect_request(1, 'fixture')
       finish(1)
-      if entry == 'CommentTranslateHover' then
-        vim.cmd.CommentTranslateHover()
-      else
-        commands.hover_translate_on_demand()
-      end
+      request_manual_hover()
       expect_request(2, 'fixture')
       scroll('zz')
       expect_no_resend('CursorHold', 2)
       finish(2, 'manual')
       assert.is_true(vim.api.nvim_buf_get_lines(hover.bufnr(), 0, 1, false)[1] == 'manual')
+      expect_no_resend('CursorHold', 2)
+    end)
+
+    it('displays the result of ' .. entry .. ' from inside the focused popup', function()
+      plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
+      local parent = vim.api.nvim_get_current_win()
+      hover.show('```lua\n-- 日本語\n```')
+      local popup = hover.winid()
+      vim.api.nvim_set_current_win(popup)
+      vim.api.nvim_win_set_cursor(popup, { 2, 3 })
+      expect_no_resend('CursorHold', 0)
+
+      request_manual_hover()
+      expect_request(1, '日本語')
+      finish(1, 'nested')
+      assert.is_not_nil(hover.winid())
+      assert.is_true(vim.api.nvim_buf_get_lines(hover.bufnr(), 0, 1, false)[1] == 'nested')
+      assert.equals(parent, vim.api.nvim_get_current_win())
+      assert.is_false(vim.api.nvim_win_is_valid(popup))
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+      expect_request(2, '日本語')
+      finish(2, 'parent')
       expect_no_resend('CursorHold', 2)
     end)
   end

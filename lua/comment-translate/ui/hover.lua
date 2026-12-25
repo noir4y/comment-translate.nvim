@@ -30,8 +30,9 @@ local function is_current(source)
   return vim.api.nvim_get_current_win() == source.winid and same_position(source)
 end
 
-local function request_guard(source)
+local function request_guard()
   local generation = manual_generation
+  local source = capture_source()
   return function()
     return generation == manual_generation and is_current(source)
   end
@@ -39,7 +40,7 @@ end
 
 function M.begin_manual_request()
   manual_generation = manual_generation + 1
-  return request_guard(capture_source())
+  return request_guard()
 end
 
 function M.begin_auto_request(text)
@@ -47,7 +48,7 @@ function M.begin_auto_request(text)
     M.reposition()
     return
   end
-  return request_guard(capture_source())
+  return request_guard()
 end
 
 function M.bufnr()
@@ -165,12 +166,21 @@ end
 function M.show(text, opts)
   opts = opts or {}
 
+  local generation = manual_generation
   local source = capture_source()
-  local still_current = request_guard(source)
+  local from_popup = M.is_hover_window(source.winid)
   M.close()
 
-  if not text or text == '' or not still_current() then
+  if not text or text == '' or generation ~= manual_generation then
     return
+  end
+
+  if from_popup and not vim.api.nvim_win_is_valid(source.winid) then
+    source = capture_source()
+  elseif not is_current(source) then
+    return
+  elseif opts.source_text then
+    source.target_hash = vim.fn.sha256(opts.source_text)
   end
 
   local lines = vim.split(text, '\n')
@@ -178,7 +188,6 @@ function M.show(text, opts)
     return
   end
 
-  source.target_hash = opts.source_text and vim.fn.sha256(opts.source_text)
   hover_source = source
   hover_bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(hover_bufnr, 0, -1, false, lines)
