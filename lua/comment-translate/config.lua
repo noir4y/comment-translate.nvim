@@ -104,6 +104,7 @@ local default_config = {
 
 ---@type CommentTranslateConfig
 M.config = vim.deepcopy(default_config)
+local pending = {}
 
 local function destination_error(settings, requested_service)
   local service = settings.translate_service
@@ -118,26 +119,40 @@ local function destination_error(settings, requested_service)
   end
 end
 
+function M.is_configuring()
+  return pending[M.config] ~= nil
+end
+
 ---@param requested_service? string
 ---@return string?
 function M.translation_error(requested_service)
+  if M.is_configuring() then
+    return 'configuration in progress'
+  end
   return destination_error(M.config, requested_service)
 end
 
-local function warn_unknown(prefix, tbl, allowed)
-  for key, _ in pairs(tbl) do
-    if not allowed[key] then
-      vim.notify(
-        string.format('comment-translate: unknown config key %s.%s', prefix, key),
-        vim.log.levels.WARN
-      )
-    end
+---@param callback fun()
+function M.after_setup(callback)
+  local queue = pending[M.config]
+  if queue then
+    table.insert(queue, callback)
+  else
+    callback()
   end
 end
 
-local function validate(user_config)
-  if type(user_config) ~= 'table' then
-    return
+local function validate_options(user_config)
+  local warnings = {}
+  local function warn_unknown(prefix, tbl, allowed)
+    for key in pairs(tbl) do
+      if not allowed[key] then
+        table.insert(
+          warnings,
+          string.format('comment-translate: unknown config key %s.%s', prefix, key)
+        )
+      end
+    end
   end
 
   vim.validate({
@@ -175,10 +190,7 @@ local function validate(user_config)
     })
     -- Ensure max_entries is at least 1 to prevent infinite loops
     if user_config.cache.max_entries and user_config.cache.max_entries < 1 then
-      vim.notify(
-        'comment-translate: cache.max_entries must be >= 1, defaulting to 1',
-        vim.log.levels.WARN
-      )
+      table.insert(warnings, 'comment-translate: cache.max_entries must be >= 1, defaulting to 1')
       user_config.cache.max_entries = 1
     end
   end
@@ -209,10 +221,7 @@ local function validate(user_config)
     })
 
     if user_config.llm.timeout and user_config.llm.timeout <= 0 then
-      vim.notify(
-        'comment-translate: llm.timeout must be > 0, defaulting to 20',
-        vim.log.levels.WARN
-      )
+      table.insert(warnings, 'comment-translate: llm.timeout must be > 0, defaulting to 20')
       user_config.llm.timeout = 20
     end
   end
@@ -230,10 +239,48 @@ local function validate(user_config)
       ['keymaps.toggle'] = { user_config.keymaps.toggle, { 'string', 'boolean' }, true },
     })
   end
+  return warnings
+end
+
+local function notify_warnings(previous, warnings)
+  for _, message in ipairs(warnings) do
+    vim.notify(message, vim.log.levels.WARN)
+    if M.config ~= previous then
+      return false
+    end
+  end
+  return true
+end
+
+local function validate_settings(settings)
+  local warnings = validate_options(settings)
+  if #warnings == 0 then
+    return true
+  end
+  local previous = M.config
+  if pending[previous] then
+    return notify_warnings(previous, warnings)
+  end
+
+  local queue = {}
+  pending[previous] = queue
+  local ok, current = pcall(notify_warnings, previous, warnings)
+  pending[previous] = nil
+  for _, callback in ipairs(queue) do
+    vim.schedule(function()
+      M.after_setup(callback)
+    end)
+  end
+  if not ok then
+    error(current, 0)
+  end
+  return current
 end
 
 ---@param user_config? CommentTranslateConfig
-function M.setup(user_config)
+---@param cancel_pending? fun()
+---@return boolean current
+function M.setup(user_config, cancel_pending)
   local defaults = vim.deepcopy(default_config)
   local settings = vim.tbl_deep_extend('force', defaults, user_config or {})
   local err = destination_error(settings)
@@ -243,17 +290,24 @@ function M.setup(user_config)
     defaults.hover.enabled = false
     defaults.cache.enabled = false
     defaults.keymaps = {}
-    M.config = defaults
+    settings = defaults
+  elseif not validate_settings(settings) then
+    return false
+  end
+
+  M.config = settings
+  if cancel_pending then
+    cancel_pending()
+  end
+  if err then
     vim.notify(
       'comment-translate: '
         .. err
         .. '. Translation disabled. Correct the option and call setup() again.',
       vim.log.levels.ERROR
     )
-    return
   end
-  validate(settings)
-  M.config = settings
+  return M.config == settings
 end
 
 ---@return CommentTranslateConfig

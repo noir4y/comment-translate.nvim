@@ -13,11 +13,13 @@ local manual_hover_refs = {
 
 function M.after_autocmds(callback)
   local function run()
-    if vim.fn.state('x') ~= '' then
-      vim.defer_fn(run, 10)
-    else
-      callback()
-    end
+    require('comment-translate.config').after_setup(function()
+      if vim.fn.state('x') ~= '' then
+        vim.defer_fn(run, 10)
+      else
+        callback()
+      end
+    end)
   end
   vim.schedule(run)
 end

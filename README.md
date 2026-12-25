@@ -118,8 +118,10 @@ Enabling immersive mode with comments enabled can send text to the new
 service immediately. A buffer event can also trigger a request before your
 autocommand switches services.
 
-Reconfiguration cancels pending work and ignores late results. Requests
-already sent can finish. See `:help comment-translate-reconfigure`.
+Applying a configuration cancels pending work and ignores late results.
+Requests already sent can finish. If the destination is valid and the plugin
+rejects another option during validation, the previous configuration stays active.
+See `:help comment-translate-reconfigure`.
 
 ## LLM provider examples
 

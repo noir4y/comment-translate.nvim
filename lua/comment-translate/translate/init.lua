@@ -47,7 +47,11 @@ function M.translate(text, target_lang, source_lang, callback, service_name)
     return
   end
 
-  service.translate(text, target_lang, source_lang, callback)
+  service.translate(text, target_lang, source_lang, function(result)
+    config.after_setup(function()
+      callback(result)
+    end)
+  end)
 end
 
 ---@return string[]

@@ -230,7 +230,7 @@ translation can still replace several lines with one.
 
 RECONFIGURATION                                *comment-translate-reconfigure*
 
-Calling `setup()` again cancels pending hovers, immersive batches, and
+Applying a new configuration cancels pending hovers, immersive batches, and
 selection replacements. It clears inline translations across buffers and
 leaves an open popup in place. Requests already sent can finish. The plugin
 ignores their results and retains existing cache entries.
@@ -241,6 +241,15 @@ an unsupported `llm.provider` when `translate_service` is 'llm'. The plugin
 sends no new requests and skips the other options in that call, including
 new key mappings. Correct the option and call `setup()` again with your
 full configuration to resume translation.
+
+If the destination is valid and the plugin rejects another option during
+validation, `setup()` raises an error before applying the new configuration.
+The previous configuration, pending requests, and inline translations
+remain active.
+
+Pending work waits for configuration warnings to finish. If a notification
+handler calls `setup()` and applies a new configuration, the earlier call
+stops. Only the newer configuration can start a batch.
 
 Omitting `translate_service` selects Google. Selecting 'llm' and omitting
 `llm.provider` selects OpenAI. If `immersive.enabled` and `targets.comment`

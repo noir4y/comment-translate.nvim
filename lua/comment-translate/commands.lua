@@ -383,6 +383,9 @@ function M.update_immersive(bufnr)
     end)
   end
 
+  if config.is_configuring() then
+    M.defer_immersive()
+  end
   if pending_starts then
     pending_starts[bufnr] = process_next
   else
