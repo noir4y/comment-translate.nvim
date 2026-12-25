@@ -16,7 +16,11 @@ The installation examples below start with automatic hover off.
 
 - Google, OpenAI, Anthropic, and Gemini receive text remotely.
 - For local translation, use [Ollama](#local-ollama) with its default endpoint.
-  Setting `llm.endpoint` to a remote URL sends requests there.
+- A custom `llm.endpoint` receives your text and, for OpenAI, Anthropic,
+  and Gemini, your API key. Use a trusted HTTPS endpoint.
+- Existing remote HTTP URLs no longer work. Switch to HTTPS. HTTP works
+  only for `localhost`, `127.0.0.1`, and `[::1]` with an optional numeric
+  port and no username or password in the URL.
 - The plugin passes text and API keys to curl through standard input and keeps
   cached translations in memory only.
 
@@ -89,6 +93,7 @@ disable a mapping, see `:help comment-translate-keymaps`.
 
 - Hover uses `targets.comment` and `targets.string`. Both default to `true`.
   Automatic hover can send text after `CursorHold` or `CursorHoldI`.
+  Editing or reloading the buffer cancels a pending hover.
   Scrolling with `zz` or `zt` keeps the popup beside the same text without
   requesting another translation. If folding moves the text on screen,
   automatic hover repositions the popup on the next pause. If you change
@@ -111,12 +116,23 @@ See `:help comment-translate-parsing` for language-specific limits and
 ### Reconfiguring translation
 
 Each `setup()` call starts with the defaults. Omitting `translate_service`
-selects Google again. Enabling immersive mode with comments enabled can
-send text to the new service immediately. A buffer event can also trigger a
-request before your autocommand switches services.
+selects Google. If you select `'llm'` and omit `llm.provider`, the plugin
+uses OpenAI.
 
-Reconfiguration cancels pending work and ignores late results. Requests
-already sent can finish. See `:help comment-translate-reconfigure`.
+If you specify an unsupported service or an unsupported provider for
+`'llm'`, the plugin reports the option and stops all translation. It sends
+no new requests to the previous service or a default service. Correct the
+option and call `setup()` again to resume translation.
+
+Enabling immersive mode with comments enabled can send text to the new
+service immediately. A buffer event can also trigger a request before your
+autocommand switches services.
+
+Applying a configuration cancels pending work. Requests already sent can
+finish, but the plugin discards late results without caching them.
+If the destination is valid and the plugin rejects another option during
+validation, the previous configuration stays active.
+See `:help comment-translate-reconfigure`.
 
 ## LLM provider examples
 

@@ -16,25 +16,6 @@ local function check_module(module_name)
   return ok
 end
 
----@param endpoint string?
----@return boolean
-local function is_loopback_endpoint(endpoint)
-  if not endpoint or utils.trim(endpoint) == '' then
-    return true
-  end
-
-  endpoint = utils.trim(endpoint):lower()
-  local authority = endpoint:match('^https?://([^/?#]*)')
-  if not authority or authority == '' then
-    return false
-  end
-
-  local host_port = authority:match('@([^@]*)$') or authority
-  local host = host_port:match('^(%[[^%]]+%])') or host_port:match('^([^:]*)')
-
-  return host == 'localhost' or host == '127.0.0.1' or host == '[::1]'
-end
-
 ---@return string
 local function get_nvim_version()
   local v = vim.version()
@@ -170,13 +151,18 @@ function M.check()
 
     local config = require('comment-translate.config')
     if config.config then
+      local err = config.translation_error()
+      if err then
+        vim.health.error(err, { 'Correct the option and call setup() again' })
+        return
+      end
       loaded_config = config.config
       vim.health.ok('Plugin is configured')
       vim.health.info('Target language: ' .. (config.config.target_language or 'not set'))
       vim.health.info('Translate service: ' .. (config.config.translate_service or 'not set'))
 
       if config.config.translate_service == 'llm' then
-        local provider = (config.config.llm and config.config.llm.provider) or 'openai'
+        local provider = config.config.llm.provider
         vim.health.info('LLM provider: ' .. provider)
 
         if provider == 'ollama' then
@@ -222,7 +208,10 @@ function M.check()
     and loaded_config.translate_service == 'llm'
     and loaded_config.llm
     and loaded_config.llm.provider == 'ollama'
-    and is_loopback_endpoint(loaded_config.llm.endpoint)
+    and (
+      utils.is_empty(loaded_config.llm.endpoint)
+      or utils.is_loopback_endpoint(loaded_config.llm.endpoint)
+    )
   then
     vim.health.info('Note: Local Ollama translation does not require internet connectivity')
   else
