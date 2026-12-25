@@ -388,6 +388,48 @@ describe('PHP translation requests', function()
     })
   end
 
+  local function later_php(name, prefix, line, expected, immersive, targets)
+    check(name, {
+      template = not targets or targets.comment ~= false,
+      profiles = { 'standalone', 'native', 'separate' },
+      lines = { prefix, '<rss><?php', line, '?></rss>' },
+      row = 3,
+      at = 'テスト',
+      targets = targets,
+      hover = expected,
+      immersive = immersive,
+    })
+  end
+
+  local xml = '<?xml version="1.0" encoding="UTF-8"?>'
+  local incomplete = '<?php $x = ; ?>'
+  local comment, quoted = '// テスト', '$s = "テスト";'
+  for _, case in ipairs({
+    { 'XML declaration', xml },
+    { 'blank line', '' },
+    { 'incomplete assignment', incomplete },
+    { 'complete assignment', '<?php $x = 32; ?>' },
+  }) do
+    later_php('comment after ' .. case[1], case[2], comment, 'テスト', 'テスト')
+    later_php('string after ' .. case[1], case[2], quoted, 'テスト')
+  end
+
+  later_php('disabled comment after XML', xml, comment, nil, nil, { comment = false })
+  later_php('disabled string after error', incomplete, quoted, nil, nil, { string = false })
+  later_php('tag in unterminated string', '<?php $x = "a ?>', comment)
+  later_php('missing quote after XML', xml .. '<?php $x = "; ?>', comment)
+  later_php('tag in unterminated block comment', '<?php /* ?>', comment)
+  later_php('tag without a closing boundary', '<?php $x = ;', comment)
+  later_php('tag after incomplete XML', '<?xml version="1.0?>', comment)
+  later_php('invalid PHP opener', '<?phpX ?>', comment)
+  later_php('halted compiler', '<?php __halt_compiler(); $x = ; ?>', comment)
+
+  check('comment before error recovery', {
+    lines = { '<?php $x = ;', '// テスト', '?>' },
+    row = 2,
+    at = 'テスト',
+  })
+
   -- Embedded JS comments are hover targets only in this template.
   local embedded = { 'native', 'separate' }
   local injected = { '<main><script>const msg = "sample"; // note', '</script></main>' }
