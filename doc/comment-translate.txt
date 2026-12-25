@@ -242,8 +242,10 @@ RECONFIGURATION                                *comment-translate-reconfigure*
 
 Applying a new configuration cancels pending hovers, immersive batches, and
 selection replacements. It clears inline translations across buffers and
-leaves an open popup in place. Requests already sent can finish. The plugin
-ignores their results and retains existing cache entries.
+leaves an open popup in place. The plugin drops unsent requests from the
+previous configuration. Requests already sent can finish, but the plugin
+discards their results without caching them. Existing cache entries remain
+available.
 
 If you set `translate_service` to an unsupported value, the plugin reports
 the option and stops automatic and manual translation. The same applies to

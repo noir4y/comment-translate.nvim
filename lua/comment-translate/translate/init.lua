@@ -5,15 +5,10 @@ M.SERVICES = {
   llm = 'llm',
 }
 
----@param service_name? string
+---@param service_name string
 ---@return table?
 ---@return string?
 local function get_service(service_name)
-  local config = require('comment-translate.config')
-  if service_name == nil then
-    service_name = config.config.translate_service
-  end
-
   if service_name == M.SERVICES.google then
     return require('comment-translate.translate.google'), nil
   elseif service_name == M.SERVICES.llm then
@@ -36,22 +31,24 @@ function M.translate(text, target_lang, source_lang, callback, service_name)
   end
 
   local config = require('comment-translate.config')
-  target_lang = target_lang or config.config.target_language
+  local settings = config.config
+  target_lang = target_lang or settings.target_language
+  if service_name == nil then
+    service_name = settings.translate_service
+  end
 
   local service, err = get_service(service_name)
-  if not service then
-    vim.notify('comment-translate: ' .. (err or 'Unknown error'), vim.log.levels.ERROR)
+  if not service or settings ~= config.config then
+    if err then
+      vim.notify('comment-translate: ' .. err, vim.log.levels.ERROR)
+    end
     vim.schedule(function()
       callback(nil)
     end)
     return
   end
 
-  service.translate(text, target_lang, source_lang, function(result)
-    config.after_setup(function()
-      callback(result)
-    end)
-  end)
+  service.translate(text, target_lang, source_lang, callback)
 end
 
 ---@return string[]
