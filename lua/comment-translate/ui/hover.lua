@@ -30,9 +30,8 @@ local function is_current(source)
   return vim.api.nvim_get_current_win() == source.winid and same_position(source)
 end
 
-local function request_guard()
+local function request_guard(source)
   local generation = manual_generation
-  local source = capture_source()
   return function()
     return generation == manual_generation and is_current(source)
   end
@@ -40,7 +39,7 @@ end
 
 function M.begin_manual_request()
   manual_generation = manual_generation + 1
-  return request_guard()
+  return request_guard(capture_source())
 end
 
 function M.begin_auto_request(text)
@@ -48,7 +47,7 @@ function M.begin_auto_request(text)
     M.reposition()
     return
   end
-  return request_guard()
+  return request_guard(capture_source())
 end
 
 function M.bufnr()
@@ -166,9 +165,11 @@ end
 function M.show(text, opts)
   opts = opts or {}
 
+  local source = capture_source()
+  local still_current = request_guard(source)
   M.close()
 
-  if not text or text == '' then
+  if not text or text == '' or not still_current() then
     return
   end
 
@@ -177,7 +178,6 @@ function M.show(text, opts)
     return
   end
 
-  local source = capture_source()
   source.target_hash = opts.source_text and vim.fn.sha256(opts.source_text)
   hover_source = source
   hover_bufnr = vim.api.nvim_create_buf(false, true)

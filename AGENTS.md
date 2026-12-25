@@ -70,3 +70,10 @@ Use the Make targets in [Development](README.md#development) and
   `make lint` and `make test-real-parsers` before handoff.
   Skipped cases are unverified. For documentation alone, check the affected
   instructions, links or commands. Report evidence and remaining limits briefly.
+
+### Hover regression checks
+
+| Rule | Enforced by |
+| --- | --- |
+| Reuse a translation only for the same source, text and settings. Revalidate the request after closing the previous popup. | `tests/setup_spec.lua` covers manual refresh, filetype changes, `setup()` during `WinClosed` and cursor movement during `BufWipeout`. |
+| Recheck placement even when reusing a result. Preserve user edits and repurposed windows. | `tests/setup_spec.lua` covers scrolling, folding and edits. `tests/hover_scroll_spec.lua` covers concealed text and conversion to a split. |

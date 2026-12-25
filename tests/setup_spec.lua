@@ -621,6 +621,56 @@ describe('translation work across setup', function()
     assert.is_true(jobs[2].opts.writer:find('&tl=fr&', 1, true) ~= nil)
   end)
 
+  it('uses the new language when WinClosed reconfigures a hover during refresh', function()
+    plugin.setup({ target_language = 'ja', hover = { delay = 1 }, cache = { enabled = false } })
+    vim.cmd.CommentTranslateHover()
+    expect_request(1, '日本語')
+    finish(1)
+    vim.api.nvim_create_autocmd('WinClosed', {
+      pattern = tostring(hover.winid()),
+      once = true,
+      callback = function()
+        plugin.setup({ target_language = 'fr', hover = { delay = 1 }, cache = { enabled = false } })
+      end,
+    })
+    vim.cmd.CommentTranslateHover()
+    expect_request(2, '日本語')
+    assert.is_true(jobs[2].opts.writer:find('&tl=ja&', 1, true) ~= nil)
+    finish(2)
+    assert.is_nil(hover.winid())
+
+    vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+    expect_request(3, '日本語')
+    assert.is_true(jobs[3].opts.writer:find('&tl=fr&', 1, true) ~= nil)
+    finish(3, 'updated')
+    assert.is_true(vim.api.nvim_buf_get_lines(hover.bufnr(), 0, 1, false)[1] == 'updated')
+    expect_no_resend('CursorHold', 3)
+  end)
+
+  it('does not reuse a refresh at a matching comment selected during BufWipeout', function()
+    plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
+    vim.api.nvim_buf_set_lines(bufnr, 2, 3, false, { '-- 日本語' })
+    commands.hover_translate_on_demand()
+    expect_request(1, '日本語')
+    finish(1)
+    vim.api.nvim_create_autocmd('BufWipeout', {
+      buffer = hover.bufnr(),
+      once = true,
+      callback = function()
+        vim.api.nvim_win_set_cursor(0, { 3, 3 })
+      end,
+    })
+    commands.hover_translate_on_demand()
+    expect_request(2, '日本語')
+    finish(2)
+    assert.same({ 3, 3 }, vim.api.nvim_win_get_cursor(0))
+    assert.is_nil(hover.winid())
+    vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+    expect_request(3, '日本語')
+    finish(3)
+    expect_no_resend('CursorHold', 3)
+  end)
+
   it('ignores a queued scroll after a new popup has opened', function()
     plugin.setup(ollama(false))
     local source = prepare_scroll()
