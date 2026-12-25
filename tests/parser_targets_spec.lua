@@ -143,6 +143,8 @@ describe('parser target request boundary', function()
     }
     ui = {
       hover = {
+        reposition = function() end,
+        begin_auto_request = require('comment-translate.ui.hover').begin_auto_request,
         close = function() end,
         show = function() end,
         bufnr = function() end,

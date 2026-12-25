@@ -94,6 +94,12 @@ disable a mapping, see `:help comment-translate-keymaps`.
 - Hover uses `targets.comment` and `targets.string`. Both default to `true`.
   Automatic hover can send text after `CursorHold` or `CursorHoldI`.
   Editing or reloading the buffer cancels a pending hover.
+  Scrolling with `zz` or `zt` keeps the popup beside the same text without
+  requesting another translation. If folding moves the text on screen,
+  automatic hover repositions the popup on the next pause. If you change
+  the filetype, the next pause can send different text at the same cursor
+  position. Automatic hover and immersive mode skip text in an open
+  translation popup, including edits. You can still translate it manually.
 - Immersive mode translates comments only. It starts in the current buffer
   and can send comments as you enter or save other buffers.
 - Visual replacement sends the selection independently of the target settings.
