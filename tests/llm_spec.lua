@@ -26,6 +26,7 @@ describe('translate.llm', function()
   local function setup_fake_job()
     job_state = {
       new_calls = 0,
+      start_calls = 0,
       exit_code = 0,
       stdout = '',
       stderr_lines = {},
@@ -44,6 +45,7 @@ describe('translate.llm', function()
             return { job_state.stdout }
           end,
           start = function(job)
+            job_state.start_calls = job_state.start_calls + 1
             for _, line in ipairs(job_state.stderr_lines or {}) do
               job._opts.on_stderr(nil, line)
             end
@@ -124,7 +126,7 @@ describe('translate.llm', function()
 
   local function assert_uses_stdin_config(opts)
     assert.equals('curl', opts.command)
-    assert.same({ '--config', '-' }, opts.args)
+    assert.is_true(vim.deep_equal({ '--config', '-' }, opts.args))
     assert.is_string(opts.writer)
   end
 
@@ -430,21 +432,108 @@ describe('translate.llm', function()
     assert.matches('curl is required for translation', notify_messages[1].msg)
   end)
 
-  it('should reject non-http endpoint overrides before starting curl', function()
-    config.setup({
-      llm = {
-        provider = 'ollama',
-        endpoint = 'file:///tmp/comment-translate',
+  describe('endpoint policy', function()
+    local function request(provider, endpoint)
+      config.setup({
+        translate_service = 'llm',
+        cache = { enabled = false },
+        llm = {
+          provider = provider,
+          endpoint = endpoint,
+          model = 'fixture-model',
+          api_key = 'fixture-key',
+          system_prompt = 'fixture-system',
+        },
+      })
+      return await_callback(function(cb)
+        require('comment-translate.translate').translate('fixture-input', 'ja', 'en', cb)
+      end)
+    end
+
+    for _, case in ipairs({
+      { 'remote HTTP', 'openai', 'http://remote.example.test' },
+      { 'remote HTTP', 'anthropic', 'http://remote.example.test:8080' },
+      { 'remote HTTP', 'gemini', 'HTTP://remote.example.test' },
+      { 'remote HTTP', 'ollama', 'http://remote.example.test:11434' },
+      { 'a hostname prefix', 'ollama', 'http://localhost.example.test' },
+      { 'an IPv4 prefix', 'ollama', 'http://127.0.0.1.example.test' },
+      { 'an IPv6 prefix', 'ollama', 'http://[::1].example.test' },
+      { 'misleading userinfo', 'openai', 'http://localhost:11434@remote.example.test' },
+      { 'loopback userinfo', 'ollama', 'http://user@localhost' },
+      { 'a nonnumeric port', 'ollama', 'http://localhost:bad' },
+      { 'a non-HTTP scheme', 'ollama', 'file:///tmp/comment-translate' },
+    }) do
+      it('rejects ' .. case[1] .. ' for ' .. case[2] .. ' before curl', function()
+        local result = request(case[2], case[3] .. '/private-path')
+        assert.equals(0, job_state.new_calls)
+        assert.is_true(result == nil)
+        assert.equals(1, #notify_messages)
+        local message = notify_messages[1].msg
+        assert.is_true(message:lower():find('use https', 1, true) ~= nil)
+        for _, value in ipairs({ case[3], 'private-path', 'fixture-key', 'fixture-input' }) do
+          assert.is_nil(message:find(value, 1, true))
+        end
+      end)
+    end
+
+    local prompt =
+      'Translate the following text from en to ja. Return only translated text.\n\nfixture-input'
+    local system = { role = 'system', content = 'fixture-system' }
+    local user = { role = 'user', content = prompt }
+    local json = 'Content-Type: application/json'
+    local headers = {
+      openai = { json, 'Authorization: Bearer fixture-key' },
+      anthropic = { json, 'x-api-key: fixture-key', 'anthropic-version: 2023-06-01' },
+      gemini = { json, 'x-goog-api-key: fixture-key' },
+      ollama = { json },
+    }
+    local bodies = {
+      openai = { model = 'fixture-model', temperature = 0, messages = { system, user } },
+      anthropic = {
+        model = 'fixture-model',
+        max_tokens = 1024,
+        temperature = 0,
+        system = system.content,
+        messages = { user },
       },
-    })
-
-    local result = await_callback(function(cb)
-      llm.translate('source', 'ja', nil, cb)
-    end)
-
-    assert.is_nil(result)
-    assert.equals(0, job_state.new_calls)
-    assert.matches('endpoint must use http:// or https://', notify_messages[1].msg)
+      gemini = {
+        systemInstruction = { parts = { { text = system.content } } },
+        contents = { { parts = { { text = prompt } } } },
+        generationConfig = { temperature = 0 },
+      },
+      ollama = {
+        model = 'fixture-model',
+        stream = false,
+        messages = { system, user },
+        options = { temperature = 0 },
+      },
+    }
+    local https = 'HTTPS://trusted.example.test:8443/Chat?version=V1'
+    for _, case in ipairs({
+      { 'openai', 'HTTPS', https },
+      { 'anthropic', 'HTTPS', https },
+      { 'gemini', 'HTTPS', https },
+      { 'ollama', 'HTTPS', https },
+      { 'ollama', 'default' },
+      { 'ollama', 'localhost', 'HTTP://LOCALHOST:11435/Chat' },
+      { 'openai', 'IPv4 loopback', 'http://127.0.0.1?model=local' },
+      { 'ollama', 'IPv6 loopback', 'http://[::1]:11434/api/chat' },
+    }) do
+      it('sends one exact request to the ' .. case[1] .. ' ' .. case[2] .. ' endpoint', function()
+        local provider, endpoint = case[1], case[3]
+        request(provider, endpoint)
+        assert.equals(1, job_state.new_calls)
+        assert.equals(1, job_state.start_calls)
+        local opts = job_state.last_opts
+        assert_uses_stdin_config(opts)
+        local urls = config_values(opts.writer, 'url')
+        assert.is_true(vim.deep_equal({ endpoint or 'http://localhost:11434/api/chat' }, urls))
+        assert.is_true(vim.deep_equal(headers[provider], config_values(opts.writer, 'header')))
+        assert.equals(1, #config_values(opts.writer, 'data-raw'))
+        local ok, body = pcall(extract_request_body, opts)
+        assert.is_true(ok and vim.deep_equal(bodies[provider], body))
+      end)
+    end
   end)
 
   it('should return nil when curl exits with error', function()
