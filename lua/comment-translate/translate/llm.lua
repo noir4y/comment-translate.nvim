@@ -78,13 +78,6 @@ local function resolve_endpoint(provider, llm_config)
   return 'http://localhost:11434/api/chat'
 end
 
----@param endpoint string
----@return boolean
-local function is_http_endpoint(endpoint)
-  endpoint = endpoint:lower()
-  return endpoint:match('^https?://') ~= nil
-end
-
 ---@param provider string
 ---@param response table
 ---@return string?
@@ -323,6 +316,18 @@ function M.translate(text, target_lang, source_lang, callback)
     return
   end
 
+  if not endpoint:lower():match('^https://') and not utils.is_loopback_endpoint(endpoint) then
+    vim.schedule(function()
+      vim.notify(
+        'comment-translate: Use HTTPS for llm.endpoint. '
+          .. 'HTTP is allowed only for localhost, 127.0.0.1, or [::1].',
+        vim.log.levels.ERROR
+      )
+      callback(nil)
+    end)
+    return
+  end
+
   local api_key = resolve_api_key(provider, llm_config)
   if provider ~= 'ollama' and not api_key then
     vim.schedule(function()
@@ -361,17 +366,6 @@ function M.translate(text, target_lang, source_lang, callback)
     normalized_target_lang,
     text
   )
-  if not is_http_endpoint(endpoint) then
-    vim.schedule(function()
-      vim.notify(
-        'comment-translate: LLM endpoint must use http:// or https://',
-        vim.log.levels.ERROR
-      )
-      callback(nil)
-    end)
-    return
-  end
-
   local payload = build_payload(provider, model, system_prompt, user_prompt)
   local headers = build_headers(provider, api_key)
 
