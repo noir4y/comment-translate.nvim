@@ -482,6 +482,7 @@ describe('translation work across setup', function()
     vim.cmd('normal! ' .. vim.api.nvim_replace_termcodes(keys, true, false, true))
     vim.cmd('redraw!')
     vim.api.nvim_exec_autocmds('WinScrolled', { pattern = tostring(source) })
+    flush()
     vim.cmd('redraw!')
   end
 
@@ -491,7 +492,12 @@ describe('translation work across setup', function()
     end))
     assert.equals(index, #attempts)
     assert.is_true(attempts[index] == expected)
-    assert.is_true(jobs[index].opts.writer:match('data%-urlencode = "q=(.-)"') == expected)
+    local option = require('comment-translate.translate.curl_config').option
+    local fields = {}
+    for field in jobs[index].opts.writer:gmatch('data%-urlencode = [^\n]+') do
+      table.insert(fields, field)
+    end
+    assert.is_true(vim.deep_equal(fields, { option('data-urlencode', 'q=' .. expected) }))
   end
 
   for _, entry in ipairs({ 'CursorHold', 'CursorHoldI', 'CommentTranslateHover' }) do
@@ -549,6 +555,48 @@ describe('translation work across setup', function()
       end
     end)
   end
+
+  for _, entry in ipairs({ 'CommentTranslateHover', 'hover_translate_on_demand' }) do
+    it('does not resend the same target while ' .. entry .. ' refreshes it', function()
+      plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
+      prepare_scroll()
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+      expect_request(1, 'fixture')
+      finish(1)
+      if entry == 'CommentTranslateHover' then
+        vim.cmd.CommentTranslateHover()
+      else
+        commands.hover_translate_on_demand()
+      end
+      expect_request(2, 'fixture')
+      scroll('zz')
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+      vim.wait(50, function()
+        return #jobs > 2
+      end, 1)
+      assert.equals(2, #attempts)
+      assert.equals(2, #jobs)
+      finish(2, 'manual')
+      assert.is_true(vim.api.nvim_buf_get_lines(hover.bufnr(), 0, 1, false)[1] == 'manual')
+    end)
+  end
+
+  it('translates a different target at the same position after a filetype change', function()
+    plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
+    vim.bo[bufnr].filetype = 'python'
+    vim.bo[bufnr].commentstring = '#%s'
+    local line = '#include "fixture"'
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { line })
+    vim.api.nvim_win_set_cursor(0, { 1, 11 })
+    vim.cmd.CommentTranslateHover()
+    expect_request(1, 'include "fixture"')
+    finish(1)
+    vim.bo[bufnr].filetype = 'c'
+    vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+    expect_request(2, 'fixture')
+    finish(2, 'updated')
+    assert.is_true(vim.api.nvim_buf_get_lines(hover.bufnr(), 0, 1, false)[1] == 'updated')
+  end)
 
   it('allows a fresh hover after the source changes while a request is pending', function()
     plugin.setup({ hover = { delay = 1 }, cache = { enabled = false } })
