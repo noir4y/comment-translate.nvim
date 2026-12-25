@@ -134,6 +134,27 @@ describe('backend cache isolation', function()
     end))
   end
 
+  it('discards a response if the job reapplies settings while returning it', function()
+    local calls, value = 0, nil
+    local llm = require('comment-translate.translate.llm')
+    llm.translate('fixture input', 'ja', nil, function(result)
+      calls, value = calls + 1, result
+    end)
+    local job = jobs[1]
+    job.deferred = true
+    local result = job.result
+    function job:result()
+      config.setup(config.config)
+      return result(self)
+    end
+    job:finish()
+    flush()
+    assert.equals(1, calls)
+    assert.is_nil(value)
+    assert.equals('result-2', await_request())
+    assert.equals(2, #jobs)
+  end)
+
   for _, service in ipairs({ 'google', 'llm' }) do
     for _, outcome in ipairs({ 'applied', 'rejected' }) do
       it('delivers one ' .. service .. ' callback after setup is ' .. outcome, function()
