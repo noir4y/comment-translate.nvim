@@ -293,30 +293,32 @@ describe('health', function()
     )
   end)
 
-  it('should report network access is required when userinfo makes localhost a prefix', function()
-    config.setup({
-      translate_service = 'llm',
-      llm = {
-        provider = 'ollama',
-        endpoint = 'http://localhost:11434@remote.example/api/chat',
-      },
-    })
+  for _, case in ipairs({
+    { 'userinfo', 'http://localhost:11434@remote.example/api/chat' },
+    { 'an IPv6 suffix', 'http://[::1].example.test/api/chat' },
+  }) do
+    it('reports network access when ' .. case[1] .. ' makes loopback a prefix', function()
+      config.setup({
+        translate_service = 'llm',
+        llm = { provider = 'ollama', endpoint = case[2] },
+      })
 
-    health.check()
+      health.check()
 
-    assert.is_false(
-      contains_message(
-        captured.info,
-        'Local Ollama translation does not require internet connectivity'
+      assert.is_false(
+        contains_message(
+          captured.info,
+          'Local Ollama translation does not require internet connectivity'
+        )
       )
-    )
-    assert.is_true(
-      contains_message(
-        captured.info,
-        'Translation requires network access to the configured service'
+      assert.is_true(
+        contains_message(
+          captured.info,
+          'Translation requires network access to the configured service'
+        )
       )
-    )
-  end)
+    end)
+  end
 
   it('should report ok when provider key exists in env', function()
     config.setup({

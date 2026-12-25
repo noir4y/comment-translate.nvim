@@ -31,8 +31,9 @@ open sensitive files.
 
 - The plugin sends text to Google or the hosted LLM provider you select.
 - With `translate_service = 'llm'` and `llm.provider = 'ollama'`, the default
-  destination is http://localhost:11434/api/chat. A remote `llm.endpoint`
-  sends text to that host. Use a trusted endpoint.
+  destination is http://localhost:11434/api/chat. If you override it, the
+  new endpoint receives your text. Remote endpoints require HTTPS.
+  See |comment-translate.llm.endpoint|.
 - The plugin passes source text and API keys to curl through standard input.
   They stay out of the curl process arguments.
 - The cache lives in memory until Neovim exits. It distinguishes the text,
@@ -125,7 +126,14 @@ These options apply when `translate_service = 'llm'`.
     Model name. Default 'gpt-5.2'. Choose a model available to your provider.
 
 *comment-translate.llm.endpoint*
-    Full HTTP or HTTPS URL. Default nil uses the provider's endpoint.
+    Full URL. Default nil uses the provider's endpoint. Use a trusted HTTPS
+    URL for remote services. If you used a remote HTTP URL, switch to HTTPS.
+    The plugin rejects remote HTTP requests before it starts curl.
+
+    For all providers, HTTP works only when the host is exactly `localhost`,
+    `127.0.0.1`, or `[::1]`. The host match ignores case. You can specify
+    a numeric port. HTTP URLs cannot include a username or password.
+
     For OpenAI, Anthropic, and Gemini, the plugin sends the API key to
     the configured endpoint, including a custom URL. For Ollama, it ignores
     `llm.api_key`. See |comment-translate-privacy|.
