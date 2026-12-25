@@ -6,6 +6,8 @@ describe('PHP translation requests', function()
   local api = vim.api
   local uv = vim.uv or vim.loop
   local query = require('vim.treesitter.query')
+  local language_tree = require('vim.treesitter.languagetree')
+  local set_regions = language_tree.set_included_regions
   local hover = require('comment-translate.ui.hover')
   local translate = require('comment-translate.translate')
   local get_text, get_lines = vim.treesitter.get_node_text, api.nvim_buf_get_lines
@@ -50,6 +52,7 @@ describe('PHP translation requests', function()
     vim.o.virtualedit = original_virtualedit
     vim.treesitter.get_node_text, api.nvim_buf_get_lines = get_text, get_lines
     api.nvim_buf_get_text = get_buf_text
+    language_tree.set_included_regions = set_regions
     query.get, vim.treesitter.get_parser = original_query, original_parser
     uv.new_timer, vim.schedule = original_timer, original_schedule
     vim.notify, hover.show, translate.translate = original_notify, original_show, original_translate
@@ -320,6 +323,11 @@ describe('PHP translation requests', function()
       reads = reads + #result
       return result
     end
+    api.nvim_buf_get_text = function(...)
+      local result = get_buf_text(...)
+      reads = reads + #result
+      return result
+    end
     run(function(row, col, expected, warm)
       api.nvim_win_set_cursor(0, { row, col })
       attempts, requests, reads = {}, {}, 0
@@ -376,7 +384,7 @@ describe('PHP translation requests', function()
     end)
   end
 
-  it('skips the comment prefix when hovering over ordinary PHP code', function()
+  it('avoids copying the comment prefix into Lua on ordinary PHP code', function()
     if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
       return pending('Run make test-real-parsers for pinned parsers and queries')
     end
@@ -390,6 +398,9 @@ describe('PHP translation requests', function()
     invoke('command')
     verify(nil)
     assert.is_true(read_bytes() < #prefix, 'Hover read the whole prefix')
+    api.nvim_win_set_cursor(0, { 2, 3 })
+    invoke('command')
+    verify('comment')
   end)
 
   it('bounds source reads for block comments on a single PHP line', function()
@@ -406,6 +417,41 @@ describe('PHP translation requests', function()
     verify('本文')
     assert.is_true(read_bytes() < 16 * #line, 'PHP hover reread the full line per block comment')
   end)
+
+  local repeated = ('<?php //a??>'):rep(64)
+  for _, case in ipairs({
+    { 'shortened hash comments', {}, ('<?php echo $x #??>'):rep(64), '本文' },
+    { 'longer hash comments', {}, ('<?php echo $x #????>'):rep(64), '本文' },
+    { 'markers inside a hash comment', {}, '<?php echo $x ' .. ('#?? '):rep(64) .. '?>', '本文' },
+    {
+      'with literal tags',
+      {},
+      repeated .. '<?php ' .. ('/* x */ $s = "??>"; '):rep(96) .. '//b??>' .. repeated,
+      '本文',
+    },
+    {
+      'hidden in the original tree',
+      { '<?php //a??><?php $s = "', '"; ?>' },
+      repeated,
+      '本文";',
+    },
+  }) do
+    it('bounds hover reads across overlapping closing tags / ' .. case[1], function()
+      if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+        return pending('Run make test-real-parsers for pinned parsers and queries')
+      end
+      vim.bo[buf].filetype = 'php'
+      local lines, line = case[2], case[3] .. '<?php // ' .. case[4]
+      table.insert(lines, line)
+      api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+      api.nvim_win_set_cursor(0, { #lines, assert(line:find('本文', 1, true)) - 1 })
+      require('comment-translate').setup({ cache = { enabled = false } })
+      local read_bytes = track_reads()
+      invoke('command')
+      verify(case[4])
+      assert.is_true(read_bytes() < 16 * #line, 'Hover reread the suffix after each close')
+    end)
+  end
 
   local original = {
     '<?php echo "前"; ?>',
@@ -449,8 +495,200 @@ describe('PHP translation requests', function()
   end
 
   local xml = '<?xml version="1.0" encoding="UTF-8"?>'
+  local interrupted = '<?php $s = "{$a->f(// test??>'
+  local operand = '<?php $s = "{$a->f($x + // test??>'
+  local terminator = 'value)}"; ?>'
+  for _, enabled in ipairs({ true, false }) do
+    check('target inside consecutive interrupted interpolations / ' .. tostring(enabled), {
+      lines = {
+        xml,
+        interrupted,
+        '// ' .. interrupted,
+        '// <?php $s = "{$sample->f(// 本文??>',
+        '// ' .. interrupted,
+        terminator,
+      },
+      row = 4,
+      at = enabled and '本文' or 'sample',
+      targets = { comment = enabled, string = not enabled },
+      hover = enabled and '本文?' or nil,
+      immersive = enabled and { 'test?', 'test?', '本文?', 'test?' } or nil,
+    })
+  end
+  for _, case in ipairs({
+    { 'individual closures', '\n' .. terminator .. '\n' },
+    { 'consecutive comments', '\n// ' },
+    { 'one line', '' },
+    { 'long argument', '', ('x'):rep(1024) .. terminator },
+    {
+      'long first statement followed by short statements',
+      '',
+      ('x'):rep(1024) .. terminator,
+      interrupted,
+      '<?php $s = "{$a->f(' .. (' '):rep(2048) .. '// test??>',
+    },
+    { 'required operand', '\n// ', terminator, operand },
+    { 'required variable', '', '$' .. terminator, operand },
+    { 'operand on a later line', '', '(\n    $long_variable_name_for_rhs\n))}"; ?>', operand },
+    { 'space before operand', '', '(' .. (' '):rep(32) .. '$v))}"; ?>', operand },
+    { 'empty string operand', '', '(\n/* note */ ""\n))}"; ?>', operand },
+    { 'array operand', '', '(array()))}"; ?>', operand },
+    { 'long operand', '', ('長'):rep(512) .. terminator, operand },
+    { 'block comment before operand', '', '/* note */ ' .. terminator },
+  }) do
+    it('bounds PHP parsing across interrupted interpolations / ' .. case[1], function()
+      if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+        return pending('Run make test-real-parsers for pinned parsers and queries')
+      end
+      local block = case[4] or interrupted
+      local blocks = (case[5] or block) .. (case[2] .. block):rep(63)
+      local tail = case[3] or terminator
+      local lines = vim.split(xml .. '\n' .. blocks .. '\n' .. tail .. '\n<?php // 本文', '\n')
+      vim.bo[buf].filetype = 'php'
+      api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+      api.nvim_win_set_cursor(0, { #lines, 9 })
+      require('comment-translate').setup({ cache = { enabled = false } })
+      local bytes = 0
+      local function offset(row, col)
+        return api.nvim_buf_get_offset(buf, row) + col
+      end
+      language_tree.set_included_regions = function(parser, regions)
+        if parser:lang() == 'php' then
+          for _, region in ipairs(regions) do
+            for _, range in ipairs(region) do
+              local last = #range == 6 and 4 or 3
+              bytes = bytes + offset(range[last], range[last + 1]) - offset(range[1], range[2])
+            end
+          end
+        end
+        return set_regions(parser, regions)
+      end
+      local read_bytes = track_reads()
+      invoke('command')
+      verify('本文')
+      local limit = 16 * offset(#lines, 0)
+      assert.is_true(bytes > 0 and bytes < limit, 'Repeatedly parsed the remaining PHP blocks')
+      assert.is_true(read_bytes() < limit, 'Repeatedly read the remaining PHP blocks')
+    end)
+  end
   local incomplete = '<?php $x = ; ?>'
   local comment, quoted = '// テスト', '$s = "テスト";'
+  local standalone = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+  for _, value in ipairs({ 'yes', 'no', 'invalid' }) do
+    local expected = value ~= 'invalid' and 'sample' or nil
+    check('comment after an XML declaration with standalone / ' .. value, {
+      profiles = php_profiles,
+      lines = { standalone:gsub('yes', value), '<rss><?php echo "a"; // sample', '?></rss>' },
+      row = 2,
+      at = 'sample',
+      hover = expected,
+      immersive = expected,
+    })
+  end
+  for _, case in ipairs({
+    { 'close', '??>' },
+    { 'newline', '?', '{$sample->f(// test?\nvalue)}' },
+  }) do
+    check('interpolated string with a line comment / ' .. case[1], {
+      profiles = php_profiles,
+      lines = { xml, '<?php $s = "{$sample->f(// test' .. case[2], 'value)}"; ?>' },
+      row = 2,
+      at = 'sample',
+      targets = { comment = false, string = true },
+      hover = case[3],
+    })
+  end
+  check('comment following a question mark and CRLF', {
+    lines = { '<?php // why?\r', '// sample', '?>' },
+    row = 2,
+    at = 'sample',
+    hover = 'sample',
+    immersive = { 'why?', 'sample' },
+  })
+  check('literal part of an interpolation crossing a closing tag', {
+    lines = { xml, '<?php $s = "sample {$a->f(// test??>', 'value)}"; ?>' },
+    row = 2,
+    at = 'sample',
+    targets = { comment = false, string = true },
+  })
+  check('string after an ordinary closing tag in a recovered block', {
+    lines = { xml, '<?php //a?><?php $s = "sample"; ?>' },
+    row = 2,
+    at = 'sample',
+    targets = { comment = false, string = true },
+    hover = 'sample',
+  })
+  check('comment delimiter in a recovered string', {
+    lines = { xml, '<?php //a??><?php $s = "// sample"; ?>' },
+    row = 2,
+    at = 'sample',
+    targets = { comment = false, string = true },
+    hover = '// sample',
+  })
+  check('apparent markup inside a recovered PHP block', {
+    lines = { '<?php //a??><?php $s = "?>inside"; $sample = 1;', '?>' },
+    at = 'sample',
+    targets = { comment = false, string = true },
+  })
+  check('closing tag inside a recovered string', {
+    lines = { xml, '<?php //a??><?php $s = "?>sample"; ?>' },
+    row = 2,
+    at = 'sample',
+    targets = { comment = false, string = true },
+    hover = '?>sample',
+  })
+  check('multiline string hidden by a line comment in an error-free tree', {
+    lines = { '<?php //a??><?php $s = "', '$sample = 3;', '// ";', '?>' },
+    row = 2,
+    at = 'sample',
+    targets = { comment = false, string = true },
+    hover = '$sample = 3;\n//',
+  })
+  check('comment hidden by a shortened hash comment in an error-free tree', {
+    lines = { '<?php echo $x #?? "at', '; // " . $sample ;', '?>' },
+    row = 2,
+    at = 'sample',
+    targets = { comment = true, string = false },
+    hover = '" . $sample ;',
+    immersive = '" . $sample ;',
+  })
+  for _, enabled in ipairs({ true, false }) do
+    check('insert at the end of a recovered interpolation comment / ' .. tostring(enabled), {
+      profiles = php_profiles,
+      flows = { 'CursorHoldI' },
+      lines = { xml, '<?php $s = "{$sample->f(// 本文', 'value)}"; ?>' },
+      row = 2,
+      eol = true,
+      targets = { comment = enabled, string = not enabled },
+      hover = enabled and '本文' or nil,
+    })
+  end
+  for _, case in ipairs({
+    { 'inside', 'sample', 'tail"; ?>', 'sample\ntail' },
+    { 'after', 'sample";', '?>' },
+  }) do
+    check('insert at EOL ' .. case[1] .. ' a recovered string', {
+      flows = { 'CursorHoldI' },
+      lines = { xml, '<?php //a??><?php $s = "' .. case[2], case[3] },
+      row = 2,
+      eol = true,
+      targets = { comment = false, string = true },
+      hover = case[4],
+    })
+  end
+  for _, case in ipairs({
+    { 'dynamic variable', '<<<DOC', 'sample' },
+    { 'nowdoc', "<<<'DOC'" },
+  }) do
+    check('comment in a dynamic expression / ' .. case[1], {
+      lines = { '<?php $s = ' .. case[2], '${foo(/* sample */)}', 'DOC;', '?>' },
+      row = 2,
+      at = 'sample',
+      targets = { comment = true, string = false },
+      hover = case[3],
+      immersive = case[3],
+    })
+  end
   for _, case in ipairs({
     { 'XML declaration', xml },
     { 'blank line', '' },
@@ -474,6 +712,24 @@ describe('PHP translation requests', function()
   later_php('halted compiler after XML', xml .. '<?php __halt_compiler(); ?>', comment)
 
   for _, prefix in ipairs({ { 'XML', xml }, { 'error', incomplete }, { 'blank', '' } }) do
+    check('PHP on the next line after an overlapping close / ' .. prefix[1], {
+      profiles = php_profiles,
+      lines = { prefix[2], '<?php // why??>', '<?php // sample', '?>' },
+      row = 3,
+      at = 'sample',
+      hover = 'sample',
+      immersive = { 'why?', 'sample' },
+    })
+    for _, enabled in ipairs({ true, false }) do
+      check('string after an overlapping close / ' .. prefix[1] .. ' / ' .. tostring(enabled), {
+        lines = { prefix[2], '<?php //a??><?php $s = "sample"; ?>' },
+        row = 2,
+        at = 'sample',
+        targets = { comment = not enabled, string = enabled },
+        hover = enabled and 'sample' or nil,
+        immersive = not enabled and 'a?' or nil,
+      })
+    end
     for _, case in ipairs({
       { 'question mark', '#??><?php' },
       { 'repeated question marks', '#????><?php' },

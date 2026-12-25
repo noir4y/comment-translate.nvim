@@ -1353,23 +1353,30 @@ function M.get_text_at_position(bufnr, row, col)
     end
     local included = effective_ranges(range_cache, language_tree, tree, parent_ranges)
     if is_php then
-      if not tree or blocked or (not target and not tree:root():has_error()) then
+      if not tree or blocked then
         return nil, nil, true
       end
       local injected = language_tree ~= parser
       if injected and not php_scope(parser, bufnr, included) then
         return nil, nil, true
       end
-      if not target or target:type() ~= 'text' then
-        local owned, _, recovered = php.ownership(tree, bufnr, row, col)
-        -- An unmatched quote in a shortened comment can hide later comments.
-        if recovered then
-          local mark = recovered:named_descendant_for_range(unpack(previous_range or range))
-          if mark and mark:type() == 'comment' then
-            target, category = mark, 'comment'
+      local owned, _, recovered = php.ownership(tree, bufnr, row, col, not target)
+      if recovered then
+        node = recovered:named_descendant_for_range(row, col, row, col)
+        target, category = find_target(node, row, col, bufnr)
+        -- At EOL the enclosing interpolation can hide the preceding comment.
+        if previous_range then
+          local prev = recovered:named_descendant_for_range(unpack(previous_range))
+          if prev and prev:type() == 'comment' then
+            node, target, category = prev, prev, 'comment'
           end
         end
-        if not target or not owned(target) then
+      end
+      if not target or (recovered and target:type() == 'text') then
+        return nil, nil, true
+      end
+      if target:type() ~= 'text' then
+        if not owned(target) then
           return nil, nil, true
         end
       elseif injected then

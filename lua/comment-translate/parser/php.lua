@@ -15,9 +15,9 @@ function M.valid_tag(mark, bufnr, echo)
   if row ~= last then
     return false
   end
-  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1] or ''
-  return (stop == col + 5 and long_open(line, col))
-    or (echo and stop == col + 3 and line:sub(col + 1, stop) == '<?=')
+  local tag = vim.api.nvim_buf_get_text(bufnr, row, col, row, stop + 1, {})[1]
+  return (stop == col + 5 and long_open(tag, 0))
+    or (echo and stop == col + 3 and tag:sub(1, 3) == '<?=')
 end
 
 local function scan_simple(lines, spans)
@@ -166,8 +166,8 @@ local function can_resume(bufnr, opener, row, col)
     return false
   end
   rest = rest:gsub([[^%s+encoding%s*=%s*(["'])%a[%w._-]*%1]], '')
-  rest = rest:gsub([[^%s+standalone%s*=%s*(["'])%a+%1]], '')
-  return rest:match('^%s*$') ~= nil
+  local _, standalone = rest:match([[^%s+standalone%s*=%s*(["'])(%a+)%1%s*$]])
+  return rest:match('^%s*$') ~= nil or standalone == 'yes' or standalone == 'no'
 end
 
 -- PHP line comments stop at the first closing tag, CR or LF. The parser
@@ -191,6 +191,9 @@ local function literal_comment(node)
       return true
     end
     if parent:type() == 'heredoc_body' then
+      if node:type() == 'dynamic_variable_name' then
+        return false
+      end
       local prev = node:prev_sibling()
       while prev and prev:type() ~= '{' and prev:type() ~= '}' do
         prev = prev:prev_sibling()
@@ -213,16 +216,25 @@ local function comment_bounds(mark, bufnr)
   if prefix ~= '//' and prefix:sub(1, 1) ~= '#' then
     return
   end
-  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1] or ''
-  local boundary, tag = line_end(line:sub(col + 1))
-  local stop = boundary and col + boundary - 1 or #line
-  if er == row and ec == stop or not boundary and er == row + 1 and ec == 0 then
+  local limit = er == row and ec + 2 or -1
+  local line = vim.api.nvim_buf_get_text(bufnr, row, col, row, limit, {})[1]
+  local boundary, tag = line_end(line)
+  if tag and (er > row or col + boundary - 1 < ec) then
+    return 'close', col + boundary - 1
+  end
+  if er == row + 1 and ec == 0 and (not boundary or boundary == #line) then
     return
   end
-  if tag and (er > row or ec > stop) then
-    return 'close', stop
+  -- A shortened hash comment may hide a close just beyond the parsed text.
+  while not boundary and col + #line == limit do
+    limit = limit + #line
+    line = vim.api.nvim_buf_get_text(bufnr, row, col, row, limit, {})[1]
+    boundary = line_end(line)
   end
-  return 'omit', stop
+  local stop = boundary and col + boundary - 1 or col + #line
+  if er ~= row or ec ~= stop then
+    return 'omit', stop
+  end
 end
 
 local function scan_php(root, bufnr, spans, recovered, omitted)
@@ -253,12 +265,12 @@ local function scan_php(root, bufnr, spans, recovered, omitted)
         break
       end
       opener = mark
-      if M.valid_tag(mark, bufnr, true) then
+      if select(3, mark:end_()) >= error_end and M.valid_tag(mark, bufnr, true) then
         current = { row, col, root = recovered and root }
         table.insert(spans, current)
       end
     elseif kind == 'text_interpolation' then
-      if not opener or byte < error_end or failed then
+      if not opener or ((byte < error_end or failed) and M.valid_tag(opener, bufnr, true)) then
         break
       end
       if not current then
@@ -292,9 +304,14 @@ local function scan_php(root, bufnr, spans, recovered, omitted)
         current = { er, ec, root = current.root }
         table.insert(spans, current)
       end
-    elseif halt or failed then
-      if not opener or halt then
-        break
+    elseif halt then
+      break
+    elseif failed then
+      if not opener then
+        local tag = mark:named_child(0)
+        if not tag or tag:type() ~= 'php_tag' or select(3, tag:start()) ~= byte then
+          break
+        end
       end
       error_end = math.max(error_end, select(3, mark:end_()))
       current = nil
@@ -302,41 +319,24 @@ local function scan_php(root, bufnr, spans, recovered, omitted)
   end
 end
 
--- The original tree can suggest where to split the work. A split is valid
--- only if the new tree independently reaches the same restart point.
-local function restart_hints(root, bufnr)
+-- The original tree can hide whole blocks in a single literal. Hints only
+-- limit the input to a fresh parse. scan_php determines where to restart.
+local function restart_hints(bufnr, first, er, ec)
   local hints = {}
-  local pending = false
-  local query = vim.treesitter.query.parse('php', '[(ERROR) (text_interpolation) (comment)] @mark')
-  for _, mark in query:iter_captures(root, bufnr) do
-    local row, col = mark:start()
-    if mark:type() == 'ERROR' then
-      pending = true
-    elseif mark:type() == 'text_interpolation' then
-      if pending then
-        table.insert(hints, { row, col + 2 })
-      end
-      pending = false
-    else
-      local action, close = comment_bounds(mark, bufnr)
-      if action == 'close' then
-        table.insert(hints, { row, close + 2 })
+  for i, line in ipairs(vim.api.nvim_buf_get_lines(bufnr, first, er + 1, false)) do
+    local row = first + i - 1
+    for after in line:gmatch('%?>()') do
+      if row < er or after - 1 <= ec then
+        table.insert(hints, { row, after - 1 })
       end
     end
   end
   return hints
 end
 
-local function parse_region(bufnr, ranges)
-  local parser =
-    require('vim.treesitter.languagetree').new(bufnr, 'php', { injections = { php = '' } })
-  parser:set_included_regions({ ranges })
-  return parser:parse(true)[1]:root()
-end
-
 -- Keep each comment marker but omit its unparsed tail, including any
 -- unmatched quotes. Recheck all markers before trusting the new tree.
-local function repair_comments(root, bufnr, first)
+local function repair_comments(root, bufnr, first, parse_region)
   local ranges, omitted = {}, {}
   local sr, sc = root:start()
   local er, ec = root:end_()
@@ -344,11 +344,13 @@ local function repair_comments(root, bufnr, first)
   for _, mark in query:iter_captures(root, bufnr, first) do
     local row, col, byte = mark:start()
     local last, stop = mark:end_()
-    local action, boundary = comment_bounds(mark, bufnr)
-    if action == 'omit' and last == row and stop < boundary and (row > sr or col >= sc) then
-      table.insert(ranges, { sr, sc, row, stop })
-      omitted[byte] = { row, col, boundary }
-      sr, sc = row, boundary
+    if last == row and (row > sr or col >= sc) then
+      local action, boundary = comment_bounds(mark, bufnr)
+      if action == 'omit' and stop < boundary then
+        table.insert(ranges, { sr, sc, row, stop })
+        omitted[byte] = { row, col, boundary }
+        sr, sc = row, boundary
+      end
     end
   end
   if not next(omitted) then
@@ -357,7 +359,7 @@ local function repair_comments(root, bufnr, first)
   if sr < er or sr == er and sc < ec then
     table.insert(ranges, { sr, sc, er, ec })
   end
-  local parsed = parse_region(bufnr, ranges)
+  local parsed = parse_region(ranges)
   for byte, skip in pairs(omitted) do
     local row, col = unpack(skip)
     local candidate = parsed:named_descendant_for_range(row, col, row, col + 1)
@@ -373,11 +375,11 @@ local function repair_comments(root, bufnr, first)
   return parsed, omitted
 end
 
-local function verify_region(bufnr, sr, sc, er, ec, original)
+local function verify_region(bufnr, parse_region, sr, sc, er, ec, original)
   local spans = { comments = {} }
   local root = original
   if not root then
-    local ok, parsed = pcall(parse_region, bufnr, { { sr, sc, er, ec } })
+    local ok, parsed = pcall(parse_region, { { sr, sc, er, ec } })
     if not ok then
       return spans
     end
@@ -386,7 +388,8 @@ local function verify_region(bufnr, sr, sc, er, ec, original)
   local row, col, repair = scan_php(root, bufnr, spans, root ~= original)
   -- An ERROR can enclose a shortened comment and end the scan before its marker.
   if repair or root:has_error() then
-    local ok, parsed, omitted = pcall(repair_comments, root, bufnr, repair and row or nil)
+    local ok, parsed, omitted =
+      pcall(repair_comments, root, bufnr, repair and row or nil, parse_region)
     if ok and parsed then
       local verified = { comments = {} }
       return verified, scan_php(parsed, bufnr, verified, true, omitted)
@@ -398,25 +401,140 @@ local function verify_region(bufnr, sr, sc, er, ec, original)
   return spans, row, col
 end
 
+-- A trailing operator needs an operand for the retry. Follow the syntax
+-- across lines, keeping only a delimiter pair or one identifier character.
+local function add_operand(bufnr, ranges, node)
+  while node and node:named() do
+    local row, col, er, ec = node:range()
+    local stop = row == er and math.min(ec, col + 4) or col + 4
+    local head = vim.api.nvim_buf_get_text(bufnr, row, col, row, stop, {})[1]
+    local atom = head:match('^[%w_\194-\244][\128-\191]*') or head:match('^%.%d')
+    if atom then
+      table.insert(ranges, { row, col, row, col + #atom })
+      return
+    end
+    local first = node:child(0)
+    if first and first:type():match([[^["'`%[]$]]) then
+      table.insert(ranges, { first:range() })
+      table.insert(ranges, { node:child(node:child_count() - 1):range() })
+      return
+    end
+    node = node:named_child(0)
+    while node and node:type() == 'comment' do
+      node = node:next_named_sibling()
+    end
+  end
+end
+
+-- An interrupted interpolation can hide whole blocks inside the same run
+-- of line comments. Keep the last newline, the following operand if needed
+-- and the closing tokens, without parsing the intervening blocks again.
+local function closing_context(bufnr, comment)
+  if not comment then
+    return
+  end
+  local statement = comment:parent()
+  while statement and not statement:type():match('_statement$') do
+    statement = statement:parent()
+  end
+  if not statement or statement:has_error() then
+    return
+  end
+  local newline
+  local token = comment
+  while token and token:type() == 'comment' do
+    local row, col, byte = token:end_()
+    if row < statement:end_() and vim.api.nvim_buf_get_offset(bufnr, row + 1) == byte + 1 then
+      newline = { row, col, row + 1, 0 }
+    end
+    comment, token = token, token:next_sibling()
+  end
+  if not newline then
+    return
+  end
+  local ranges = { newline }
+  add_operand(bufnr, ranges, token)
+  local node = comment
+  while node ~= statement do
+    token = node:next_sibling()
+    while token do
+      if not token:named() and token:type():match('^[%)%]}";]$') then
+        table.insert(ranges, { token:range() })
+      end
+      token = token:next_sibling()
+    end
+    node = node:parent()
+  end
+  return ranges
+end
+
+-- Accept only a contiguous prefix whose last comment ends exactly at
+-- the proposed cut. The closing context cannot supply a target.
+local function verify_prefix(bufnr, parse_region, row, col, cut, context)
+  local first = context[1]
+  if cut[1] > first[1] or cut[1] == first[1] and cut[2] >= first[2] then
+    return
+  end
+  local ranges = vim.list_extend({ { row, col, cut[1], cut[2] } }, context)
+  local ok, parsed = pcall(parse_region, ranges)
+  if not ok or parsed:has_error() then
+    return
+  end
+  local prefix = { comments = {} }
+  local r, c = scan_php(parsed, bufnr, prefix, true)
+  local last = prefix.comments[#prefix.comments]
+  if last and r == cut[1] and c == cut[2] then
+    local er, ec = last:end_()
+    if er == r and ec == c then
+      return prefix
+    end
+  end
+end
+
 local function php_ranges(tree, bufnr)
+  local parser
+  local function parse_region(ranges)
+    if parser then
+      -- Neovim 0.10 can reuse nodes from a previous, shorter range.
+      parser:invalidate(true)
+    else
+      parser =
+        require('vim.treesitter.languagetree').new(bufnr, 'php', { injections = { php = '' } })
+    end
+    parser:set_included_regions({ ranges })
+    return parser:parse(true)[1]:root()
+  end
   local root = tree:root()
   local sr, sc = root:start()
   local er, ec = root:end_()
-  local spans, row, col = verify_region(bufnr, sr, sc, er, ec, root)
+  local spans, row, col = verify_region(bufnr, parse_region, sr, sc, er, ec, root)
   if not row then
     return spans
   end
-  local hints, i = restart_hints(root, bufnr), 1
+  local context
+  local hints, i, stride = restart_hints(bufnr, row, er, ec), 1, 1
   while row and (row < er or row == er and col < ec) do
     while hints[i] and (hints[i][1] < row or hints[i][1] == row and hints[i][2] <= col) do
       i = i + 1
     end
-    local cut = hints[i]
+    local cut = hints[i + stride - 1]
     local verified, nr, nc =
-      verify_region(bufnr, row, col, cut and cut[1] or er, cut and cut[2] or ec)
-    if cut and (nr ~= cut[1] or nc ~= cut[2]) then
-      i = #hints + 1
+      verify_region(bufnr, parse_region, row, col, cut and cut[1] or er, cut and cut[2] or ec)
+    if nr and (not cut or nr ~= cut[1] or nc ~= cut[2]) then
+      context = closing_context(bufnr, verified.comments[#verified.comments])
+    elseif not nr and cut and context then
+      local prefix = verify_prefix(bufnr, parse_region, row, col, cut, context)
+      if prefix then
+        verified, nr, nc = prefix, cut[1], cut[2]
+      end
+    end
+    if cut and not nr then
+      -- A run of apparent closing tags may be inside a literal.
+      stride = stride * 2
     else
+      -- Keep the first verified close. Cutting the tree there again can
+      -- remove the enclosing interpolation that identified the comment.
+      stride = 1
       vim.list_extend(spans, verified)
       vim.list_extend(spans.comments, verified.comments)
       row, col = nr, nc
@@ -426,13 +544,25 @@ local function php_ranges(tree, bufnr)
 end
 
 local boundaries = setmetatable({}, { __mode = 'k' })
-function M.ownership(tree, bufnr, row, col)
+function M.ownership(tree, bufnr, row, col, missing)
   local id, tick = buffer_version(bufnr)
   local cached = boundaries[tree]
   if not cached or cached.bufnr ~= id or cached.tick ~= tick then
-    cached = { bufnr = id, tick = tick, spans = php_ranges(tree, id) }
+    cached = { bufnr = id, tick = tick, checked = 0 }
     boundaries[tree] = cached
   end
+  -- An overlapping close or shortened hash comment can hide a target even
+  -- in an error-free tree. Check each line up to the cursor at most once.
+  if missing and not cached.spans and not tree:root():has_error() then
+    if row < cached.checked then
+      return
+    end
+    if not vim.fn.matchbufline(id, [[\V??>\|#?]], cached.checked + 1, row + 1)[1] then
+      cached.checked = row + 1
+      return
+    end
+  end
+  cached.spans = cached.spans or php_ranges(tree, id)
   local cursor = row and span_at(cached.spans, row, col)
   local function owned(node)
     local sr, sc, byte = node:start()
@@ -440,11 +570,18 @@ function M.ownership(tree, bufnr, row, col)
     if not span or (row and cursor ~= span) then
       return false
     end
+    local er, ec, last = node:end_()
+    if span[3] and node:type() ~= 'comment' then
+      local container = node:type() == 'string_content' and node:parent() or node
+      local end_row, end_col = container:end_()
+      if end_row > span[3] or end_row == span[3] and end_col > span[4] then
+        return false
+      end
+    end
     if span.root then
       if not row and node:tree() ~= span.root:tree() then
         return false
       end
-      local er, ec, last = node:end_()
       local _, _, limit = span.root:end_()
       if last > limit then
         if node:type() ~= 'comment' or not line_end(vim.treesitter.get_node_text(node, id)) then

@@ -53,6 +53,14 @@ Reply in Japanese. Write tracked documentation in English.
   (`gh api user --jq .login` for gh). Stop unless it is `noir4y`. Verify the
   returned author after creation.
 
+### PHP recovery checks
+
+| Rule | Enforced by `tests/parser_php_requests_spec.lua` |
+| --- | --- |
+| A recovered block must respect opening tags, errors and compiler stops. | Function, immediate PHP restart and compiler halt cases after XML, an error and a clean prefix |
+| Verify the comment's context and the code that follows it. | Heredoc text vs. interpolation, unmatched quotes, CR, LF and closing tags, checked through fake HTTP |
+| Keep PHP hover reads proportional to the source size. | Single-line block comments, markup fragment growth and repeated lookups |
+
 ## Verification
 
 Use the Make targets in [Development](README.md#development) and
@@ -70,11 +78,3 @@ Use the Make targets in [Development](README.md#development) and
   `make lint` and `make test-real-parsers` before handoff.
   Skipped cases are unverified. For documentation alone, check the affected
   instructions, links or commands. Report evidence and remaining limits briefly.
-
-### PHP recovery checks
-
-| Rule | Enforced by `tests/parser_php_requests_spec.lua` |
-| --- | --- |
-| A recovered block must respect opening tags, errors and compiler stops. | Function, immediate PHP restart and compiler halt cases after XML, an error and a clean prefix |
-| Verify the comment's context and the code that follows it. | Heredoc text vs. interpolation, unmatched quotes, CR, LF and closing tags, checked through fake HTTP |
-| Keep PHP hover reads proportional to the source size. | Single-line block comments, markup fragment growth and repeated lookups |
