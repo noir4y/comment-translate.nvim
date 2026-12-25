@@ -183,8 +183,10 @@ USAGE                                                *comment-translate-usage*
 
 Hover translation ~
 Automatic hover can send the detected text after CursorHold or CursorHoldI.
-While the popup is open, pausing at the same position skips a duplicate
-request, even during a manual refresh. Use |:CommentTranslateHover| to
+While the popup is open, pausing on the same text at the same position
+updates the popup's placement without sending another request, even
+during a manual refresh. This also works when folding lines above the
+cursor moves the text on screen. Use |:CommentTranslateHover| to
 request the translation again. If a filetype change selects different
 text or you call setup() again, the next pause can send a new request.
 Turning off automatic hover cancels pending timers and suppresses late

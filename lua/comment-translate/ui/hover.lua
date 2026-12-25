@@ -45,6 +45,7 @@ end
 
 function M.begin_auto_request(text)
   if M.winid() and is_current(hover_source) and hover_source.target_hash == vim.fn.sha256(text) then
+    M.reposition()
     return
   end
   return request_guard()
@@ -140,7 +141,7 @@ function M.reposition(args)
     return
   end
   local key = tostring(source.winid)
-  if args.match ~= key and not vim.v.event[key] then
+  if args and args.match ~= key and not vim.v.event[key] then
     return
   end
   vim.schedule(function()
