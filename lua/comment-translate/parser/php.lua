@@ -270,6 +270,10 @@ local function scan_php(root, bufnr, spans, recovered, omitted)
       transition, opener, current = mark, nil, nil
     elseif kind == 'comment' and current then
       local action, stop = comment_bounds(mark, bufnr)
+      -- Original nodes would keep the weak cache key alive.
+      if recovered and (not action or action == 'close') then
+        table.insert(spans.comments, mark)
+      end
       if action == 'close' then
         current[3], current[4] = row, stop
         return row, stop + 2
@@ -370,25 +374,28 @@ local function repair_comments(root, bufnr, first)
 end
 
 local function verify_region(bufnr, sr, sc, er, ec, original)
+  local spans = { comments = {} }
   local root = original
   if not root then
     local ok, parsed = pcall(parse_region, bufnr, { { sr, sc, er, ec } })
     if not ok then
-      return {}
+      return spans
     end
     root = parsed
   end
-  local spans = {}
   local row, col, repair = scan_php(root, bufnr, spans, root ~= original)
-  if not repair then
-    return spans, row, col
+  -- An ERROR can enclose a shortened comment and end the scan before its marker.
+  if repair or root:has_error() then
+    local ok, parsed, omitted = pcall(repair_comments, root, bufnr, repair and row or nil)
+    if ok and parsed then
+      local verified = { comments = {} }
+      return verified, scan_php(parsed, bufnr, verified, true, omitted)
+    end
+    if repair then
+      return spans
+    end
   end
-  local ok, parsed, omitted = pcall(repair_comments, root, bufnr, row)
-  if not ok or not parsed then
-    return spans
-  end
-  local verified = {}
-  return verified, scan_php(parsed, bufnr, verified, true, omitted)
+  return spans, row, col
 end
 
 local function php_ranges(tree, bufnr)
@@ -411,6 +418,7 @@ local function php_ranges(tree, bufnr)
       i = #hints + 1
     else
       vim.list_extend(spans, verified)
+      vim.list_extend(spans.comments, verified.comments)
       row, col = nr, nc
     end
   end
@@ -418,20 +426,24 @@ local function php_ranges(tree, bufnr)
 end
 
 local boundaries = setmetatable({}, { __mode = 'k' })
-function M.ownership(tree, bufnr)
+function M.ownership(tree, bufnr, row, col)
   local id, tick = buffer_version(bufnr)
   local cached = boundaries[tree]
   if not cached or cached.bufnr ~= id or cached.tick ~= tick then
     cached = { bufnr = id, tick = tick, spans = php_ranges(tree, id) }
     boundaries[tree] = cached
   end
-  return function(node, row, col)
+  local cursor = row and span_at(cached.spans, row, col)
+  local function owned(node)
     local sr, sc, byte = node:start()
     local span = span_at(cached.spans, sr, sc)
-    if not span or (row and span_at(cached.spans, row, col) ~= span) then
+    if not span or (row and cursor ~= span) then
       return false
     end
     if span.root then
+      if not row and node:tree() ~= span.root:tree() then
+        return false
+      end
       local er, ec, last = node:end_()
       local _, _, limit = span.root:end_()
       if last > limit then
@@ -449,6 +461,7 @@ function M.ownership(tree, bufnr)
     end
     return true
   end
+  return owned, cached.spans.comments, cursor and cursor.root
 end
 
 -- Unicode White_Space at the edges of a verified comment.

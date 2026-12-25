@@ -1316,6 +1316,7 @@ function M.get_text_at_position(bufnr, row, col)
     if withheld then
       return nil, nil, true
     end
+    local is_php = language_tree.lang and language_tree:lang() == 'php'
     -- Insert-mode EOL lies at a comment's half-open end. Resolve only comments
     -- (or unparsed embedded content) there; do not expand string/code targets.
     if not target and previous_range then
@@ -1339,28 +1340,36 @@ function M.get_text_at_position(bufnr, row, col)
         previous_target
         and previous_target:type() == 'text'
         and language_tree == parser
-        and parser.lang
-        and parser:lang() == 'php'
+        and is_php
       then
         -- An explicit EOF can exclude the insertion point. Recover the
         -- container only; the markup resolver still requires an ending comment.
         tree, node, target = previous_tree, previous_node, previous_target
       elseif not previous_target and opaque_range(previous_node, bufnr) then
         tree, node = previous_tree, previous_node
+      elseif not tree and is_php then
+        tree = previous_tree
       end
     end
     local included = effective_ranges(range_cache, language_tree, tree, parent_ranges)
-    local is_php = language_tree.lang and language_tree:lang() == 'php'
     if is_php then
-      if not target or blocked then
+      if not tree or blocked or (not target and not tree:root():has_error()) then
         return nil, nil, true
       end
       local injected = language_tree ~= parser
       if injected and not php_scope(parser, bufnr, included) then
         return nil, nil, true
       end
-      if target:type() ~= 'text' then
-        if not php.ownership(tree, bufnr)(target, row, col) then
+      if not target or target:type() ~= 'text' then
+        local owned, _, recovered = php.ownership(tree, bufnr, row, col)
+        -- An unmatched quote in a shortened comment can hide later comments.
+        if recovered then
+          local mark = recovered:named_descendant_for_range(unpack(previous_range or range))
+          if mark and mark:type() == 'comment' then
+            target, category = mark, 'comment'
+          end
+        end
+        if not target or not owned(target) then
           return nil, nil, true
         end
       elseif injected then
@@ -1548,9 +1557,10 @@ function M.get_all_comments(bufnr)
     for owner, tree in ipairs(trees) do
       local included = language_ranges[owner]
       local is_php = language_tree.lang and language_tree:lang() == 'php'
-      local owned = is_php
-        and (language_tree == parser or php_scope(parser, bufnr, included))
-        and php.ownership(tree, bufnr)
+      local owned, recovered_comments
+      if is_php and (language_tree == parser or php_scope(parser, bufnr, included)) then
+        owned, recovered_comments = php.ownership(tree, bufnr)
+      end
       local function candidates(range)
         if #included <= 1 then
           return included
@@ -1624,6 +1634,11 @@ function M.get_all_comments(bufnr)
         end
       end
       traverse(tree:root())
+      if recovered_comments then
+        for _, comment in ipairs(recovered_comments) do
+          traverse(comment)
+        end
+      end
     end
     if blocked then
       return

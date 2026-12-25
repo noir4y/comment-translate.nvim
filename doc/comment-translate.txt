@@ -309,10 +309,13 @@ mode can resume in a later PHP block. The plugin skips a target if it
 cannot verify the block boundary, the target type, or the extent of the
 text. A PHP line comment (`//` or `#`) ends at the first `?>`, CR, LF or
 end of file. In `??>` only the first question mark belongs to the comment.
-If the parser stops a comment early, the plugin skips it and rechecks the
-following code without the unparsed comment text. Comment markers in
-heredoc and nowdoc text do not start PHP comments. Comments within a
-braced PHP expression in a heredoc remain eligible.
+If the parser stops a comment early, the plugin skips that comment and
+parses the code again without the unparsed part of the comment. Hover and
+immersive mode use this second parse to find later comments in the same
+PHP block or a new one.
+
+Comment markers in heredoc and nowdoc text do not start PHP comments.
+Comments within a braced PHP expression in a heredoc remain eligible.
 
 In PHP templates, hover skips JavaScript identifiers, HTML tags, and HTML
 attributes. In simple, complete markup, hover can translate HTML text or

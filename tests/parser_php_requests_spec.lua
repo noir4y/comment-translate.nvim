@@ -376,6 +376,22 @@ describe('PHP translation requests', function()
     end)
   end
 
+  it('skips the comment prefix when hovering over ordinary PHP code', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    vim.bo[buf].filetype = 'php'
+    local prefix = ('// comment\n'):rep(128)
+    local lines = vim.split('<?php\n' .. prefix .. '$value = 1;', '\n')
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(0, { #lines, 1 })
+    require('comment-translate').setup({ cache = { enabled = false } })
+    local read_bytes = track_reads()
+    invoke('command')
+    verify(nil)
+    assert.is_true(read_bytes() < #prefix, 'Hover read the whole prefix')
+  end)
+
   it('bounds source reads for block comments on a single PHP line', function()
     if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
       return pending('Run make test-real-parsers for pinned parsers and queries')
@@ -627,6 +643,14 @@ describe('PHP translation requests', function()
     row = 3,
     eol = true,
     hover = '本文',
+  })
+
+  check('block comment after a block opener inside a hash comment', {
+    lines = { incomplete, '<?php echo $x #?? /*?><?php', '/* 本文 */', '?>' },
+    row = 3,
+    at = '本文',
+    hover = '本文',
+    immersive = '本文',
   })
 
   check('multiple shortened comments before a string', {
