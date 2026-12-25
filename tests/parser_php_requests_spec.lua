@@ -427,12 +427,30 @@ describe('PHP translation requests', function()
   later_php('halted compiler', '<?php __halt_compiler(); $x = ; ?>', comment)
   later_php('halted compiler after XML', xml .. '<?php __halt_compiler(); ?>', comment)
 
+  local nowdoc = { xml, "<rss><?= <<<'TXT'", comment, 'TXT;', '?></rss>' }
   check('comment marker in a complete nowdoc after XML', {
     template = true,
     profiles = php_profiles,
-    lines = { xml, "<rss><?= <<<'TXT'", comment, 'TXT;', '?></rss>' },
+    lines = nowdoc,
     row = 3,
     at = 'テスト',
+    targets = { comment = true, string = false },
+  })
+  check('nowdoc label after XML', {
+    template = true,
+    profiles = php_profiles,
+    lines = nowdoc,
+    row = 2,
+    at = 'TXT',
+  })
+  check('real comment following a nowdoc after XML', {
+    template = true,
+    profiles = php_profiles,
+    lines = { xml, "<rss><?php $s = <<<'TXT'", comment, 'TXT;', '// 本文', '?></rss>' },
+    row = 5,
+    at = '本文',
+    hover = '本文',
+    immersive = '本文',
     targets = { comment = true, string = false },
   })
 
@@ -458,6 +476,23 @@ describe('PHP translation requests', function()
     end
   end
 
+  check('markup on the next line after a missed PHP close', {
+    template = true,
+    profiles = php_profiles,
+    lines = { incomplete, '<rss><?php // 本文??>', '"非対象"', '<?php echo 3; ?></rss>' },
+    row = 3,
+    at = '非対象',
+    immersive = '本文?',
+  })
+  later_php(
+    'close in a block comment',
+    incomplete,
+    '/* テスト?>中 */',
+    'テスト?>中',
+    'テスト?>中'
+  )
+  later_php('close in a preceding string', xml, '$s = "?>"; // テスト', 'テスト', 'テスト')
+
   check('comment before error recovery', {
     lines = { '<?php $x = ;', '// テスト', '?>' },
     row = 2,
@@ -476,6 +511,12 @@ describe('PHP translation requests', function()
     profiles = embedded,
     at = 'note',
     hover = 'note',
+  })
+  check('PHP close in a JavaScript comment', {
+    profiles = embedded,
+    lines = { '<main><script>// テスト?>中', '</script></main>' },
+    at = 'テスト',
+    hover = 'テスト?>中',
   })
   check('HTML text', {
     profiles = embedded,
