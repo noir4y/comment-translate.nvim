@@ -56,14 +56,14 @@ function M.changes(old, new)
   end
   local function compare(field, a, b, expected)
     local corrected = false
-    for i = 1, math.min(#a, #b) do
-      if a[i] ~= b[i] then
-        if b[i] ~= expected[i] then
-          table.insert(changes, field .. '_body')
-          return
-        end
-        corrected = true
+    for i, value in ipairs(b) do
+      local changed = i <= #a and value ~= a[i]
+      local added = #expected > 1 and i > #a and i <= #expected
+      if (changed or added) and value ~= expected[i] then
+        table.insert(changes, field .. '_body')
+        return
       end
+      corrected = corrected or changed
     end
     if corrected then
       local partial = #expected > 1 and mismatch(b, expected)

@@ -154,10 +154,13 @@ local function run(case, name, flow)
 end
 
 local sizes = vim.json.decode(table.concat(vim.fn.readfile('tests/replay/sizes.json'), '\n'))
+local required = { 'php_attributes', 'php_boundaries', 'workflows' }
+assert(vim.tbl_count(sizes) == #required)
 local suites = {}
-for name, size in pairs(sizes) do
+for _, name in ipairs(required) do
+  local size = sizes[name]
+  assert(type(size) == 'number' and size > 0)
   if plugin or name == 'workflows' then
-    assert(name:match('^%w[%w_]*$'))
     suites[name] = { size = size, cases = dofile('tests/replay/' .. name .. '.lua') }
   end
 end
