@@ -1,0 +1,300 @@
+describe('public translation workflows', function()
+  local api = vim.api
+  local original_job, original_notify = package.loaded['plenary.job'], vim.notify
+  local translate, send
+  local buf, attempts, jobs, failed
+
+  local function configure(options)
+    require('comment-translate').setup(vim.tbl_extend('force', {
+      target_language = 'ja',
+      cache = { enabled = false },
+    }, options or {}))
+  end
+
+  local function flush()
+    local done = false
+    vim.schedule(function()
+      done = true
+    end)
+    assert.is_true(vim.wait(1000, function()
+      return done
+    end))
+  end
+
+  local function keys(input)
+    api.nvim_feedkeys(api.nvim_replace_termcodes(input, true, false, true), 'xt', false)
+  end
+
+  before_each(function()
+    attempts, jobs, failed = {}, {}, false
+    package.loaded['plenary.job'] = {
+      new = function(_, opts)
+        return {
+          start = function()
+            jobs[#jobs + 1] = opts
+          end,
+        }
+      end,
+    }
+    translate = require('comment-translate.translate')
+    send = translate.translate
+    translate.translate = function(text, ...)
+      attempts[#attempts + 1] = text or false
+      return send(text, ...)
+    end
+    vim.notify = function(message, level)
+      if level == vim.log.levels.ERROR or message:find('hover error', 1, true) then
+        failed = true
+      end
+    end
+
+    buf = api.nvim_create_buf(false, true)
+    api.nvim_set_current_buf(buf)
+    vim.bo[buf].filetype = 'lua'
+    vim.bo[buf].commentstring = '-- %s'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', 'local x = "middle"', '-- last' })
+    api.nvim_win_set_cursor(0, { 1, 3 })
+  end)
+
+  after_each(function()
+    configure({ hover = { enabled = false } })
+    require('comment-translate.ui.hover').close()
+    api.nvim_buf_delete(buf, { force = true })
+    package.loaded['plenary.job'], translate.translate, vim.notify =
+      original_job, send, original_notify
+  end)
+
+  local function idle()
+    assert.equals(0, #attempts, 'Unexpected translation attempts')
+    assert.equals(0, #jobs, 'Unexpected HTTP requests')
+    assert.is_false(failed, 'Unexpected translation error')
+  end
+
+  local function requested(text)
+    assert.equals(1, #attempts, 'Translation attempts')
+    assert.is_true(attempts[1] == text, 'Translation body or order')
+    assert.equals(1, #jobs, 'HTTP requests')
+  end
+
+  local function finish(text, result, provider)
+    requested(text)
+    local opts = jobs[1]
+    attempts, jobs = {}, {}
+    assert.is_true(
+      opts.command == 'curl' and vim.deep_equal(opts.args, { '--disable', '--config', '-' })
+    )
+    local data, urls = {}, {}
+    for line in opts.writer:gmatch('[^\n]+') do
+      if line:match('^%s*data') then
+        data[#data + 1] = line
+      elseif line:match('^%s*url') then
+        urls[#urls + 1] = line
+      end
+    end
+    local response
+    if provider == 'ollama' then
+      assert.is_true(vim.deep_equal(urls, { 'url = "http://localhost:11434/api/chat"' }))
+      assert.equals(1, #data)
+      local valid, body = pcall(function()
+        return vim.json.decode(vim.json.decode(data[1]:match('^data%-raw = (.+)$')))
+      end)
+      assert.is_true(valid)
+      assert.is_true(vim.deep_equal(body, {
+        model = 'fixture',
+        messages = {
+          { role = 'system', content = 'translate' },
+          {
+            role = 'user',
+            content = 'Translate the following text from auto to ja. Return only translated text.\n\n'
+              .. text,
+          },
+        },
+        stream = false,
+        options = { temperature = 0 },
+      }))
+      response = { message = { content = result } }
+    else
+      assert.is_true(vim.deep_equal(urls, {
+        'url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ja&dt=t"',
+      }))
+      assert.is_true(
+        vim.deep_equal(data, { 'data-urlencode = "q=' .. text:gsub('\n', '\\n') .. '"' })
+      )
+      response = { { { result } } }
+    end
+    opts.on_exit({
+      result = function()
+        return { vim.json.encode(response) }
+      end,
+    }, 0)
+    flush()
+  end
+
+  local function popup(expected)
+    local popups = {}
+    for _, win in ipairs(api.nvim_list_wins()) do
+      if api.nvim_win_get_config(win).relative ~= '' then
+        popups[#popups + 1] = api.nvim_buf_get_lines(api.nvim_win_get_buf(win), 0, -1, false)
+      end
+    end
+    assert.is_true(vim.deep_equal(popups, expected and { { expected } } or {}), 'Popup contents')
+    idle()
+  end
+
+  local function inline(expected)
+    local actual = {}
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })) do
+      local chunks = mark[4].virt_text
+      if chunks then
+        local text = {}
+        for _, chunk in ipairs(chunks) do
+          text[#text + 1] = chunk[1]
+        end
+        actual[#actual + 1] = { mark[2], table.concat(text) }
+      end
+    end
+    assert.is_true(vim.deep_equal(actual, expected), 'Inline text and rows')
+    idle()
+  end
+
+  local function hold()
+    local new_timer, dispatch = vim.uv.new_timer
+    vim.uv.new_timer = function()
+      return {
+        start = function(_, _, _, callback)
+          dispatch = callback
+        end,
+        stop = function() end,
+        close = function() end,
+      }
+    end
+    local ok = pcall(api.nvim_exec_autocmds, 'CursorHold', { buffer = buf })
+    vim.uv.new_timer = new_timer
+    assert.is_true(ok and type(dispatch) == 'function')
+    idle()
+    return dispatch
+  end
+
+  for _, change in ipairs({ 'none', 'move', 'edit' }) do
+    it('checks automatic hover before dispatch, change=' .. change, function()
+      configure()
+      local dispatch = hold()
+      if change == 'move' then
+        keys('2j')
+        api.nvim_exec_autocmds('CursorMoved', { buffer = buf })
+      elseif change == 'edit' then
+        api.nvim_buf_set_lines(buf, 2, 3, false, { '-- edited' })
+      end
+      dispatch()
+      flush()
+      if change == 'none' then
+        finish('first', 'one')
+        popup('one')
+      else
+        popup(nil)
+      end
+    end)
+  end
+
+  for _, mapping in ipairs({ '<Leader>th', '<Leader>tc' }) do
+    it('keeps the neighboring comment reachable with strings disabled via ' .. mapping, function()
+      configure({ hover = { auto = false }, targets = { string = false } })
+      keys('j0fm' .. mapping)
+      popup(nil)
+      keys('j0w' .. mapping)
+      finish('last', 'two')
+      popup('two')
+    end)
+  end
+
+  it('shows comments in order and stops the refreshed batch after an edit', function()
+    configure()
+    keys('<Leader>tt')
+    finish('first', 'one')
+    finish('last', 'two')
+    inline({ { 0, ' → one' }, { 2, ' → two' } })
+    vim.cmd.CommentTranslateUpdate()
+    requested('first')
+    api.nvim_buf_set_lines(buf, 0, 1, false, { '-- edited' })
+    finish('first', 'late')
+    inline({})
+    keys('<Leader>tt')
+    idle()
+  end)
+
+  it('sends nothing in immersive mode with only strings enabled', function()
+    configure({ targets = { comment = false } })
+    keys('<Leader>tt')
+    inline({})
+    keys('<Leader>tt')
+    idle()
+  end)
+
+  for _, case in ipairs({
+    {
+      mode = 'characters',
+      keys = 'vl',
+      text = '日本',
+      result = 'X',
+      lines = { 'aXb', 'c英語d' },
+    },
+    {
+      mode = 'block',
+      keys = '<C-v>jl',
+      text = '日本\n英語',
+      result = 'X\nY',
+      lines = { 'aXb', 'cYd' },
+    },
+  }) do
+    it('replaces only the selected ' .. case.mode .. ' and preserves a later edit', function()
+      configure({ targets = { comment = false, string = false } })
+      for _, edit in ipairs({ false, true }) do
+        api.nvim_buf_set_lines(buf, 0, -1, false, { 'a日本b', 'c英語d' })
+        keys('gg0l' .. case.keys .. '<Leader>tr')
+        if edit then
+          requested(case.text)
+          api.nvim_buf_set_lines(buf, 1, 2, false, { 'changed' })
+        end
+        finish(case.text, case.result)
+        local expected = edit and { 'a日本b', 'changed' } or case.lines
+        assert.is_true(vim.deep_equal(api.nvim_buf_get_lines(buf, 0, -1, false), expected))
+        idle()
+      end
+    end)
+  end
+
+  for _, cached in ipairs({ false, true }) do
+    it('isolates providers on setup, cache=' .. tostring(cached), function()
+      local google = { cache = { enabled = cached } }
+      local ollama = {
+        cache = { enabled = cached },
+        translate_service = 'llm',
+        llm = { provider = 'ollama', model = 'fixture', system_prompt = 'translate' },
+      }
+      configure(google)
+      keys('<Leader>th')
+      requested('first')
+      configure(ollama)
+      finish('first', 'stale')
+      popup(nil)
+      keys('<Leader>th')
+      finish('first', 'local', 'ollama')
+      popup('local')
+      configure(google)
+      keys('<Leader>th')
+      finish('first', 'remote')
+      popup('remote')
+      configure(ollama)
+      keys('<Leader>th')
+      if cached then
+        assert.is_true(vim.deep_equal(attempts, { 'first' }))
+        attempts = {}
+        flush()
+        popup('local')
+      else
+        finish('first', 'new', 'ollama')
+        popup('new')
+      end
+    end)
+  end
+end)
