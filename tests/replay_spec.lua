@@ -5,6 +5,7 @@ describe('request comparisons', function()
 
   if vim.env.COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS == '1' then
     local function matrix(cwd, plugin)
+      local runtime = vim.env.COMMENT_TRANSLATE_TEST_RTP
       return vim
         .system({
           vim.v.progpath,
@@ -19,7 +20,11 @@ describe('request comparisons', function()
           plugin,
         }, {
           cwd = cwd,
-          env = { NVIM_LOG_FILE = '/dev/null' },
+          env = {
+            NVIM_LOG_FILE = '/dev/null',
+            PLENARY_DIR = vim.fn.fnamemodify(vim.env.PLENARY_DIR, ':p'),
+            COMMENT_TRANSLATE_TEST_RTP = vim.fn.fnamemodify(runtime, ':p'),
+          },
           stdin = "assert(loadfile('tests/replay/matrix.lua'))(arg[1])",
         })
         :wait()
