@@ -329,8 +329,9 @@ In PHP templates, hover skips JavaScript identifiers, HTML tags, and HTML
 attributes. In simple, complete markup, hover can translate HTML text or
 comments and JavaScript or CSS strings or comments when enabled. The parsers
 must agree on the source range. Earlier PHP output, ambiguous markup, and
-missing or partial injections can prevent detection. Hover never sends the
-surrounding markup as a unit.
+missing or partial injections can prevent detection. After PHP recovery,
+hover skips markup that depends on the original parse. Hover never sends
+the surrounding markup as a unit.
 
 Without a PHP parser, detection requires a file starting with `<?php` and
 no closing tag. It recognizes comments and simple single-line quoted

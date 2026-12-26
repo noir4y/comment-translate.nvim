@@ -849,6 +849,21 @@ describe('PHP translation requests', function()
     at = 'sample',
     targets = { comment = false, string = true },
   })
+  for _, case in ipairs({
+    { 'real markup', '<?php // why?><!-- sample -->', 'sample', 'why' },
+    { 'unfinished string', '<?php // why??><?php $s = "?><!-- sample -->', nil, 'why?' },
+    { 'complete string', '<?php // why??><?php $s = "?><!-- sample -->";', nil, 'why?' },
+    { 'halted compiler', '<?php // why??><?php __halt_compiler(); ?><!-- sample -->', nil, 'why?' },
+  }) do
+    check('markup ownership after a PHP line comment / ' .. case[1], {
+      profiles = { 'native', 'separate' },
+      lines = { case[2] },
+      at = 'sample',
+      targets = { comment = true, string = false },
+      hover = case[3],
+      immersive = case[4],
+    })
+  end
   check('closing tag inside a recovered string', {
     lines = { xml, '<?php //a??><?php $s = "?>sample"; ?>' },
     row = 2,

@@ -1376,14 +1376,10 @@ function M.get_text_at_position(bufnr, row, col)
         node = hover_node(recovered, true)
         target, category = find_target(node, row, col, bufnr)
       end
-      if not target or (recovered and target:type() == 'text') then
+      if not target or not owned(target) then
         return nil, nil, true
       end
-      if target:type() ~= 'text' then
-        if not owned(target) then
-          return nil, nil, true
-        end
-      elseif injected then
+      if target:type() == 'text' and injected then
         if
           parser:lang() ~= 'markdown'
           or not initial_markup(target, bufnr)
@@ -1391,7 +1387,7 @@ function M.get_text_at_position(bufnr, row, col)
         then
           return nil, nil, true
         end
-      else
+      elseif target:type() == 'text' then
         local picked, kind = php_target(language_tree, target, range_cache, bufnr, range)
         if not picked and previous_range then
           local prev, previous_kind =

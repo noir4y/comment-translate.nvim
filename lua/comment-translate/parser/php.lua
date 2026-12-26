@@ -563,6 +563,9 @@ local function verify_region(bufnr, parse_region, sr, sc, er, ec, original)
       pcall(repair_comments, root, bufnr, repair and row or nil, parse_region)
     if ok and parsed then
       local verified = { comments = {} }
+      for byte in pairs(omitted) do
+        verified.markup_end = math.min(verified.markup_end or byte, byte)
+      end
       return verified, scan_php(parsed, bufnr, verified, true, omitted)
     end
     if repair then
@@ -592,6 +595,10 @@ local function php_ranges(tree, bufnr)
   if not row then
     return spans
   end
+  -- Injections still belong to the original tree. A PHP restart invalidates
+  -- its view of later markup, even in gaps with no eligible PHP target.
+  local restart = vim.api.nvim_buf_get_offset(bufnr, row) + col
+  spans.markup_end = math.min(spans.markup_end or restart, restart)
   local hints, first = restart_hints(bufnr, row, er, ec), 1
   while row and (row < er or row == er and col < ec) do
     local start = vim.api.nvim_buf_get_offset(bufnr, row) + col
@@ -645,6 +652,10 @@ function M.ownership(tree, bufnr, row, col, missing)
   cached.spans = cached.spans or php_ranges(tree, id)
   local cursor = row and span_at(cached.spans, row, col)
   local function owned(node)
+    if node:type() == 'text' then
+      local limit = cached.spans.markup_end
+      return not (cursor and cursor.root) and (not limit or select(3, node:end_()) <= limit)
+    end
     local sr, sc, byte = node:start()
     local span = span_at(cached.spans, sr, sc)
     if not span or (row and cursor ~= span) then
