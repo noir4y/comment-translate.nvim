@@ -3,6 +3,66 @@ describe('request comparisons', function()
   local blocked = { expected = false, attempts = {}, requests = {} }
   local extra = { expected = false, attempts = { 'private' }, requests = {} }
 
+  if vim.env.COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS == '1' then
+    local function matrix(cwd, plugin)
+      local runtime = vim.env.COMMENT_TRANSLATE_TEST_RTP
+      return vim
+        .system({
+          vim.v.progpath,
+          '--headless',
+          '--noplugin',
+          '-i',
+          'NONE',
+          '-u',
+          'NONE',
+          '-l',
+          '-',
+          plugin,
+        }, {
+          cwd = cwd,
+          env = {
+            NVIM_LOG_FILE = '/dev/null',
+            PLENARY_DIR = vim.fn.fnamemodify(vim.env.PLENARY_DIR, ':p'),
+            COMMENT_TRANSLATE_TEST_RTP = vim.fn.fnamemodify(runtime, ':p'),
+          },
+          stdin = "assert(loadfile('tests/replay/matrix.lua'))(arg[1])",
+        })
+        :wait()
+    end
+
+    it('matches every public workflow against the documented requests', function()
+      local child = matrix()
+      assert.equals(0, child.code, 'Workflow replay incomplete')
+      local cases = vim.json.decode(child.stdout)
+      assert.is_truthy(next(cases))
+      for key, cell in pairs(cases) do
+        assert.same({}, cell.failures, key)
+      end
+    end)
+
+    it('rejects a comparison missing a required suite from the manifest', function()
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir .. '/tests/replay', 'p')
+      local files = vim.fn.glob('tests/replay/*.lua', false, true)
+      vim.list_extend(files, { 'tests/minimal_init.lua', 'tests/parser_requirements.lua' })
+      for _, path in ipairs(files) do
+        assert(vim.uv.fs_copyfile(path, dir .. '/' .. path))
+      end
+      local path = 'tests/replay/sizes.json'
+      local sizes = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+      local function run()
+        assert.equals(0, vim.fn.writefile({ vim.json.encode(sizes) }, dir .. '/' .. path))
+        return matrix(dir, vim.fn.getcwd()).code
+      end
+      local complete = run()
+      sizes.php_attributes = nil
+      local missing = run()
+      vim.fn.delete(dir, 'rf')
+      assert.equals(0, complete)
+      assert.are_not.equal(0, missing)
+    end)
+  end
+
   it('matches failures by key even when totals stay equal', function()
     local result = report({
       base = { a = extra, b = blocked, c = extra },
@@ -24,6 +84,101 @@ describe('request comparisons', function()
     assert.same({ 'attempt_count' }, result.cases.candidate.a.failures)
     assert.is_truthy(summary:find('unexpected_attempt', 1, true))
     assert.same({}, result.comparisons.base_to_candidate.review)
+  end)
+
+  it('finds a newly reordered batch even when more cases pass', function()
+    local batch = {
+      expected = { 'first', 'second' },
+      attempts = { 'first', 'second' },
+      requests = { 'data-urlencode = "q=first"', 'data-urlencode = "q=second"' },
+    }
+    for _, field in ipairs({ 'attempts', 'requests' }) do
+      local reordered = vim.deepcopy(batch)
+      local values = reordered[field]
+      values[1], values[2] = values[2], values[1]
+      local result, summary = report({
+        base = { a = extra, b = extra, batch = batch },
+        candidate = { a = blocked, b = blocked, batch = reordered },
+      })
+      local diff = result.comparisons.base_to_candidate
+      assert.equals('fail', result.status)
+      assert.same({ 'a', 'b' }, diff.resolved)
+      assert.same({ 'batch' }, diff.new)
+      local reason = field == 'attempts' and 'attempt_body' or 'http_body'
+      assert.same({ reason }, result.cases.candidate.batch.failures)
+      assert.same({ reason }, diff.changes.batch)
+      assert.is_nil((vim.json.encode(result) .. summary):find('second', 1, true))
+    end
+  end)
+
+  it('counts missing and extra batch members at each boundary', function()
+    local expected = { 'one', 'two' }
+    local partial = {
+      expected = expected,
+      attempts = { 'one' },
+      requests = { 'data-urlencode = "q=one"', 'data-urlencode = "q=two"', 'extra' },
+    }
+    local result = report({ base = { a = partial }, candidate = { a = partial } })
+    assert.equals(2, result.cases.candidate.a.expected)
+    assert.same({ 'attempt_count', 'http_count', 'http_body' }, result.cases.candidate.a.failures)
+  end)
+
+  local function batch(...)
+    local attempts = { ... }
+    return {
+      expected = { 'one', 'two' },
+      attempts = attempts,
+      requests = vim.tbl_map(function(body)
+        return 'data-urlencode = "q=' .. body .. '"'
+      end, attempts),
+    }
+  end
+
+  it('distinguishes a partial correction from a different incorrect batch member', function()
+    local result = report({
+      base = { a = batch('wrong', 'same') },
+      before = { a = batch('one', 'same') },
+      candidate = { a = batch('one', 'changed') },
+    })
+    local diffs = result.comparisons
+    assert.same({ 'attempt_corrected', 'http_corrected' }, diffs.base_to_before.changes.a)
+    for _, diff in ipairs({ diffs.base_to_candidate, diffs.before_to_candidate }) do
+      assert.same({ 'attempt_body', 'http_body' }, diff.changes.a)
+    end
+  end)
+
+  it('checks added batch members with and without a correction to the first body', function()
+    local prefix = batch('wrong')
+    local unsent = batch('one', 'wrong')
+    table.remove(unsent.requests)
+    local result = report({
+      base = { unsent = prefix, sent = prefix, valid = prefix },
+      candidate = { unsent = unsent, sent = batch('wrong', 'wrong'), valid = batch('wrong', 'two') },
+    })
+    local changes = result.comparisons.base_to_candidate.changes
+    assert.same({ 'http_count', 'attempt_body' }, result.cases.candidate.unsent.failures)
+    assert.same({ 'attempt_count', 'attempt_body', 'http_body' }, changes.unsent)
+    assert.same({ 'attempt_count', 'http_count', 'attempt_body', 'http_body' }, changes.sent)
+    assert.same({ 'attempt_count', 'http_count' }, changes.valid)
+  end)
+
+  it('keeps only count failures after correcting a duplicated single request', function()
+    local duplicate = {
+      expected = 'ok',
+      attempts = { 'ok', 'ok' },
+      requests = { 'data-urlencode = "q=ok"', 'data-urlencode = "q=ok"' },
+    }
+    for i = 1, 2 do
+      local wrong = vim.deepcopy(duplicate)
+      wrong.attempts[i] = 'wrong'
+      wrong.requests[i] = 'data-urlencode = "q=wrong"'
+      local result = report({ base = { a = wrong }, candidate = { a = duplicate } })
+      assert.same(
+        { 'attempt_count', 'http_count', 'attempt_body', 'http_body' },
+        result.cases.base.a.failures
+      )
+      assert.same({ 'attempt_count', 'http_count' }, result.cases.candidate.a.failures)
+    end
   end)
 
   it('checks every fake HTTP body independently of the translation attempts', function()
@@ -96,6 +251,11 @@ describe('request comparisons', function()
     end)
     assert.has_error(function()
       register(matrix())
+    end)
+    assert.has_error(function()
+      register(function(check)
+        check({ id = 'invalid', expect = { 'first', false }, flows = { 'manual', 'command' } })
+      end)
     end)
   end)
 

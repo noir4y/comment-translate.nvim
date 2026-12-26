@@ -10,6 +10,8 @@ import unittest
 SCRIPT = Path(__file__).resolve().with_name("request_summary.py")
 EXCLUDED = "php_boundaries/implicit-close-blocked/native/manual"
 CONTROL = "php_boundaries/implicit-close-preceding/separate/CursorHold"
+BATCH = "workflows/php-xml-comment-enabled/native/immersive"
+BLOCK = "workflows/visual-block/native/replace"
 
 
 def outcome(expected, count, *failures):
@@ -43,10 +45,18 @@ cat report.json
 exit "$(cat status)"
 """)
         runner.chmod(0o700)
+        runner.with_name("sizes.json").write_text(json.dumps({
+            "php_boundaries": 2, "php_attributes": 1, "workflows": 3,
+        }))
         (self.root / "expected").write_text(f"{self.head} {self.target} {self.head}")
         self.env["SECRET"] = "private"
         self.diff = dict(new=[], continuing=[], resolved=[], review=[], changes={})
-        self.old = {EXCLUDED: outcome(0, 0), CONTROL: outcome(1, 1)}
+        self.old = {
+            EXCLUDED: outcome(0, 0), CONTROL: outcome(1, 1),
+            "php_attributes/neighbor/native/command": outcome(1, 1),
+            "workflows/plain-string-disabled/fallback/manual": outcome(0, 0),
+            BATCH: outcome(2, 2), BLOCK: outcome(1, 1),
+        }
         self.new = self.old.copy()
         self.revisions = dict(base=self.base, target=self.target,
                               candidate=self.head, tests=self.head)
@@ -134,6 +144,32 @@ exit "$(cat status)"
         self.assertIn(f"`{EXCLUDED}` | New | 0 → 1 | 0 → 1", summary)
         self.assertIn(f"`{CONTROL}` | New | 1 → 1 | 1 → 1", summary)
 
+    def test_new_batch_failure_blocks_two_recoveries(self):
+        self.report["status"] = "fail"
+        for key in (CONTROL, BLOCK):
+            self.old[key] = outcome(1, 1, "attempt_body")
+        self.new[BATCH] = outcome(2, 2, "http_body")
+        self.diff.update(new=[BATCH], resolved=[CONTROL, BLOCK],
+                         changes={BATCH: ["http_body"], CONTROL: ["attempt_body"],
+                                  BLOCK: ["attempt_body"]})
+        summary = self.check_job(1)
+        self.assertIn(f"`{BATCH}` | New | 2 → 2 | 2 → 2", summary)
+        self.assertIn("| 1 | 0 | 0 | 2 | 0 | 1 |", summary)
+
+    def test_extra_request_in_a_continuing_batch_failure_blocks_ci(self):
+        self.report["status"] = "fail"
+        self.old[BATCH] = outcome(2, 3, "attempt_count", "http_count")
+        self.new[BATCH] = outcome(2, 4, "attempt_count", "http_count")
+        self.diff.update(continuing=[BATCH], review=[BATCH],
+                         changes={BATCH: ["attempt_count", "http_count"]})
+        self.assertIn(f"`{BATCH}` | Worsened", self.check_job(1))
+
+    def test_partial_batch_correction_is_not_a_regression(self):
+        self.report["status"] = "fail"
+        self.old[BATCH] = self.new[BATCH] = outcome(2, 2, "attempt_body", "http_body")
+        self.diff.update(continuing=[BATCH], changes={BATCH: ["attempt_corrected", "http_corrected"]})
+        self.assertIn(f"`{BATCH}` | Continuing", self.check_job(0))
+
     def test_continuing_failure_without_regression(self):
         self.report["status"] = "fail"
         self.old[CONTROL] = self.new[CONTROL] = outcome(1, 0, "attempt_count", "http_count")
@@ -196,9 +232,24 @@ exit "$(cat status)"
         del self.new[CONTROL]
         self.check_job(2)
 
+    def test_case_missing_on_both_sides(self):
+        del self.old[BATCH], self.new[BATCH]
+        self.check_job(2)
+
+    def test_multiple_expected_requests_outside_immersive(self):
+        self.old[BLOCK] = self.new[BLOCK] = outcome(2, 2)
+        self.check_job(2)
+
     def test_unsafe_identifier(self):
         key = "php_boundaries/private\n# heading/native/manual"
-        self.old[key] = self.new[key] = outcome(0, 0)
+        for cases in (self.old, self.new):
+            cases[key] = cases.pop(EXCLUDED)
+        self.check_job(2)
+
+    def test_unsafe_identifier_in_workflows(self):
+        key = "workflows/private\n# heading/native/replace"
+        for cases in (self.old, self.new):
+            cases[key] = cases.pop(BLOCK)
         self.check_job(2)
 
     def test_unsafe_failure(self):

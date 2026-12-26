@@ -1,48 +1,5 @@
-local function expected_request(text)
-  local escaped =
-    text:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\n', '\\n'):gsub('\r', '\\r'):gsub('\t', '\\t')
-  return 'data-urlencode = "q=' .. escaped .. '"'
-end
-
-local function mismatch(values, expected)
-  for _, value in ipairs(values) do
-    if value ~= expected then
-      return true
-    end
-  end
-  return false
-end
-
-local function outcome(cell)
-  local expected = cell.expected
-  local count = expected and 1 or 0
-  local attempts, requests = cell.attempts, cell.requests
-  local reasons = {}
-  if #attempts ~= count then
-    table.insert(reasons, 'attempt_count')
-  end
-  if #requests ~= count then
-    table.insert(reasons, 'http_count')
-  end
-  if expected then
-    if mismatch(attempts, expected) then
-      table.insert(reasons, 'attempt_body')
-    end
-    if mismatch(requests, expected_request(expected)) then
-      table.insert(reasons, 'http_body')
-    end
-  end
-  return { expected = count, attempts = #attempts, http = #requests, failures = reasons }
-end
-
-local function changed(a, b)
-  for i = 1, math.min(#a, #b) do
-    if a[i] ~= b[i] then
-      return true
-    end
-  end
-  return false
-end
+local root = ... or '.'
+local outcome = dofile(root .. '/tests/replay/outcome.lua')
 
 local function delta(keys, a, b, left, right)
   local result =
@@ -58,19 +15,7 @@ local function delta(keys, a, b, left, right)
     if current.http > previous.http then
       table.insert(result.review, key)
     end
-    local changes = {}
-    if previous.attempts ~= current.attempts then
-      table.insert(changes, 'attempt_count')
-    end
-    if previous.http ~= current.http then
-      table.insert(changes, 'http_count')
-    end
-    if changed(old.attempts, new.attempts) then
-      table.insert(changes, 'attempt_body')
-    end
-    if changed(old.requests, new.requests) then
-      table.insert(changes, 'http_body')
-    end
+    local changes = outcome.changes(old, new)
     if #changes > 0 then
       result.changes[key] = changes
     end
@@ -99,8 +44,8 @@ return function(runs)
     assert(vim.tbl_count(runs[role]) == #keys)
     for _, key in ipairs(keys) do
       local cell = runs[role][key]
-      assert(cell.expected == runs.base[key].expected)
-      cases[key] = outcome(cell)
+      assert(vim.deep_equal(cell.expected, runs.base[key].expected))
+      cases[key] = outcome.check(cell)
       if #cases[key].failures > 0 then
         failures = failures + 1
       end
