@@ -18,7 +18,7 @@ describe('translate.llm', function()
 
   local function set_env(key, value)
     if original_env[key] == nil then
-      original_env[key] = vim.env[key]
+      original_env[key] = os.getenv(key)
     end
     vim.env[key] = value
   end
@@ -394,6 +394,7 @@ describe('translate.llm', function()
   end)
 
   it('should fail when api key is missing for non-ollama provider', function()
+    set_env('ANTHROPIC_API_KEY', nil)
     config.setup({
       llm = {
         provider = 'anthropic',
