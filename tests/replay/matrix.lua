@@ -1,7 +1,9 @@
 local plugin = ...
 assert(vim.fn.isdirectory(vim.env.PLENARY_DIR) == 1)
 dofile('tests/minimal_init.lua')
-vim.opt.rtp:append(plugin)
+if plugin then
+  vim.opt.rtp:append(plugin)
+end
 
 local api = vim.api
 local uv = vim.uv or vim.loop
@@ -57,6 +59,7 @@ local function profile(name)
     ['HTML only'] = { html = '' },
     separate = { php = '((text) @injection.content (#set! injection.language "html"))' },
     native = {},
+    fallback = {},
   }
   local queries = assert(overrides[name])
   query.get = function(lang, kind)
@@ -67,13 +70,16 @@ local function profile(name)
   end
 end
 
-local function invoke(buf, flow)
+local function invoke(buf, flow, case)
   if flow == 'manual' then
     require('comment-translate.commands').hover_translate_on_demand()
   elseif flow == 'command' then
     vim.cmd('CommentTranslateHover')
   elseif flow == 'immersive' then
     require('comment-translate.commands').enable_immersive(buf)
+  elseif flow == 'replace' then
+    local keys = api.nvim_replace_termcodes(case.keys .. '<Leader>tr', true, false, true)
+    api.nvim_feedkeys(keys, 'xt', false)
   else
     assert(flow == 'CursorHold' or flow == 'CursorHoldI')
     uv.new_timer = function()
@@ -98,7 +104,7 @@ local function run(case, name, flow)
   profile(name)
   local ft = case.ft or 'php'
   vim.bo[buf].filetype = ft
-  vim.bo[buf].commentstring = ft == 'php' and '// %s' or '<!-- %s -->'
+  vim.bo[buf].commentstring = case.commentstring or (ft == 'php' and '// %s' or '<!-- %s -->')
   local row = case.row or 1
   local col
   if case.eol then
@@ -115,12 +121,21 @@ local function run(case, name, flow)
     targets = case.targets,
     translate_service = 'google',
   })
-  invoke(buf, flow)
+  invoke(buf, flow, case)
   assert(not failed and vim.v.errmsg == '')
 
-  if not (flow == 'immersive' and case.targets and case.targets.comment == false) then
+  if name == 'fallback' then
+    local ok, parser = pcall(vim.treesitter.get_parser, buf)
+    assert(not ok or not parser)
+  elseif
+    flow ~= 'replace'
+    and not (flow == 'immersive' and case.targets and case.targets.comment == false)
+  then
     local root = vim.treesitter.get_parser(buf)
     assert(next(root:trees()))
+    if case.injected then
+      assert(next(root:children()[case.injected]:trees()))
+    end
     if ft == 'php' then
       local html = root:children().html
       assert((name ~= 'PHP only') == (html ~= nil))
@@ -138,7 +153,18 @@ local function run(case, name, flow)
   return { attempts = attempts, requests = requests }
 end
 
-return dofile('tests/replay/suites.lua')(run, {
-  php_attributes = { size = 108, cases = dofile('tests/replay/php_attributes.lua') },
-  php_boundaries = { size = 280, cases = dofile('tests/replay/php_boundaries.lua') },
-})
+local sizes = vim.json.decode(table.concat(vim.fn.readfile('tests/replay/sizes.json'), '\n'))
+local suites = {}
+for name, size in pairs(sizes) do
+  if plugin or name == 'workflows' then
+    assert(name:match('^%w[%w_]*$'))
+    suites[name] = { size = size, cases = dofile('tests/replay/' .. name .. '.lua') }
+  end
+end
+local cells = dofile('tests/replay/suites.lua')(run, suites)
+if plugin then
+  return cells
+end
+
+local outcome = dofile('tests/replay/outcome.lua')
+io.stdout:write(vim.json.encode(vim.tbl_map(outcome, cells)))

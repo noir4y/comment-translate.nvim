@@ -83,7 +83,7 @@ local function compare()
   sha.base = git('merge-base', sha.target, sha.candidate)
   stage = 'fixtures'
   export(tmp, sha.tests, 'tests/replay', 'tests/minimal_init.lua', 'tests/parser_requirements.lua')
-  local report = dofile(tmp .. '/tests/replay/report.lua')
+  local report = assert(loadfile(tmp .. '/tests/replay/report.lua'))(tmp)
   stage = 'dependencies'
   runtime()
   local runs = {}

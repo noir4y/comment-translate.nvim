@@ -3,6 +3,30 @@ describe('request comparisons', function()
   local blocked = { expected = false, attempts = {}, requests = {} }
   local extra = { expected = false, attempts = { 'private' }, requests = {} }
 
+  if vim.env.COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS == '1' then
+    it('matches every public workflow against the documented requests', function()
+      local child = vim
+        .system({
+          vim.v.progpath,
+          '--headless',
+          '--noplugin',
+          '-i',
+          'NONE',
+          '-u',
+          'NONE',
+          '-l',
+          'tests/replay/matrix.lua',
+        }, { env = { NVIM_LOG_FILE = '/dev/null' } })
+        :wait()
+      assert.equals(0, child.code, 'Workflow replay incomplete')
+      local cases = vim.json.decode(child.stdout)
+      assert.is_truthy(next(cases))
+      for key, cell in pairs(cases) do
+        assert.same({}, cell.failures, key)
+      end
+    end)
+  end
+
   it('matches failures by key even when totals stay equal', function()
     local result = report({
       base = { a = extra, b = blocked, c = extra },

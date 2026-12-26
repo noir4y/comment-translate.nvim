@@ -1,3 +1,4 @@
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,9 @@ import sys
 
 
 CASE = re.compile(r"php_(?:attributes|boundaries)/[A-Za-z0-9_-]{1,96}/"
-                  r"(?:native|separate)/(?:CursorHoldI?|manual|command)")
+                  r"(?:native|separate)/(?:CursorHoldI?|manual|command)"
+                  r"|workflows/[A-Za-z0-9_-]{1,96}/(?:native|fallback)/"
+                  r"(?:CursorHoldI?|manual|command|immersive|replace)")
 BODY = {"attempt_body", "http_body"}
 OUTCOMES = BODY | {"attempt_count", "http_count"}
 
@@ -51,7 +54,7 @@ def failed_cases(cases):
         require(CASE.fullmatch(key))
         for field in ("expected", "attempts", "http"):
             require(type(cell[field]) is int and 0 <= cell[field] <= 1_000_000)
-        require(cell["expected"] in (0, 1))
+        require(key.endswith("/immersive") or cell["expected"] in (0, 1))
         reasons = identifiers(cell["failures"], OUTCOMES)
         require(("attempt_count" in reasons) == (cell["attempts"] != cell["expected"]))
         require(("http_count" in reasons) == (cell["http"] != cell["expected"]))
@@ -67,6 +70,9 @@ def summarize(report, code, refs):
     require(re.fullmatch(r"(0\.[0-9]{1,3}\.[0-9]{1,3})(?:\+v\1)?", config["nvim"]))
     before, after = report["cases"]["base"], report["cases"]["candidate"]
     require(before and before.keys() == after.keys())
+    sizes = json.loads(Path("tests/replay/sizes.json").read_text(), object_pairs_hook=unique_object)
+    require(sizes.keys() == {"php_attributes", "php_boundaries", "workflows"})
+    require(Counter(key.split("/")[0] for key in before) == sizes)
     old, current = failed_cases(before), failed_cases(after)
     require((report["status"], code) == (("fail", 1) if current else ("pass", 0)))
 
