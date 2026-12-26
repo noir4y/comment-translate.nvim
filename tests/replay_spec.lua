@@ -4,8 +4,8 @@ describe('request comparisons', function()
   local extra = { expected = false, attempts = { 'private' }, requests = {} }
 
   if vim.env.COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS == '1' then
-    it('matches every public workflow against the documented requests', function()
-      local child = vim
+    local function matrix(cwd, plugin)
+      return vim
         .system({
           vim.v.progpath,
           '--headless',
@@ -15,15 +15,46 @@ describe('request comparisons', function()
           '-u',
           'NONE',
           '-l',
-          'tests/replay/matrix.lua',
-        }, { env = { NVIM_LOG_FILE = '/dev/null' } })
+          '-',
+          plugin,
+        }, {
+          cwd = cwd,
+          env = { NVIM_LOG_FILE = '/dev/null' },
+          stdin = "assert(loadfile('tests/replay/matrix.lua'))(arg[1])",
+        })
         :wait()
+    end
+
+    it('matches every public workflow against the documented requests', function()
+      local child = matrix()
       assert.equals(0, child.code, 'Workflow replay incomplete')
       local cases = vim.json.decode(child.stdout)
       assert.is_truthy(next(cases))
       for key, cell in pairs(cases) do
         assert.same({}, cell.failures, key)
       end
+    end)
+
+    it('rejects a comparison missing a required suite from the manifest', function()
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir .. '/tests/replay', 'p')
+      local files = vim.fn.glob('tests/replay/*.lua', false, true)
+      vim.list_extend(files, { 'tests/minimal_init.lua', 'tests/parser_requirements.lua' })
+      for _, path in ipairs(files) do
+        assert(vim.uv.fs_copyfile(path, dir .. '/' .. path))
+      end
+      local path = 'tests/replay/sizes.json'
+      local sizes = vim.json.decode(table.concat(vim.fn.readfile(path), '\n'))
+      local function run()
+        assert.equals(0, vim.fn.writefile({ vim.json.encode(sizes) }, dir .. '/' .. path))
+        return matrix(dir, vim.fn.getcwd()).code
+      end
+      local complete = run()
+      sizes.php_attributes = nil
+      local missing = run()
+      vim.fn.delete(dir, 'rf')
+      assert.equals(0, complete)
+      assert.are_not.equal(0, missing)
     end)
   end
 
@@ -87,14 +118,18 @@ describe('request comparisons', function()
     assert.same({ 'attempt_count', 'http_count', 'http_body' }, result.cases.candidate.a.failures)
   end)
 
+  local function batch(...)
+    local attempts = { ... }
+    return {
+      expected = { 'one', 'two' },
+      attempts = attempts,
+      requests = vim.tbl_map(function(body)
+        return 'data-urlencode = "q=' .. body .. '"'
+      end, attempts),
+    }
+  end
+
   it('distinguishes a partial correction from a different incorrect batch member', function()
-    local function batch(first, last)
-      return {
-        expected = { 'one', 'two' },
-        attempts = { first, last },
-        requests = { 'data-urlencode = "q=' .. first .. '"', 'data-urlencode = "q=' .. last .. '"' },
-      }
-    end
     local result = report({
       base = { a = batch('wrong', 'same') },
       before = { a = batch('one', 'same') },
@@ -105,6 +140,21 @@ describe('request comparisons', function()
     for _, diff in ipairs({ diffs.base_to_candidate, diffs.before_to_candidate }) do
       assert.same({ 'attempt_body', 'http_body' }, diff.changes.a)
     end
+  end)
+
+  it('checks added batch members with and without a correction to the first body', function()
+    local prefix = batch('wrong')
+    local unsent = batch('one', 'wrong')
+    table.remove(unsent.requests)
+    local result = report({
+      base = { unsent = prefix, sent = prefix, valid = prefix },
+      candidate = { unsent = unsent, sent = batch('wrong', 'wrong'), valid = batch('wrong', 'two') },
+    })
+    local changes = result.comparisons.base_to_candidate.changes
+    assert.same({ 'http_count', 'attempt_body' }, result.cases.candidate.unsent.failures)
+    assert.same({ 'attempt_count', 'attempt_body', 'http_body' }, changes.unsent)
+    assert.same({ 'attempt_count', 'http_count', 'attempt_body', 'http_body' }, changes.sent)
+    assert.same({ 'attempt_count', 'http_count' }, changes.valid)
   end)
 
   it('keeps only count failures after correcting a duplicated single request', function()
