@@ -8,7 +8,8 @@ end
 
 local function mismatch(values, expected)
   for i, value in ipairs(values) do
-    if value ~= expected[i] then
+    local index = #expected == 1 and 1 or i
+    if value ~= expected[index] then
       return true
     end
   end
