@@ -23,6 +23,10 @@ The installation examples below start with automatic hover off.
   port and no username or password in the URL.
 - The plugin passes text and API keys to curl through standard input and keeps
   cached translations in memory only.
+- Translation requests ignore curl's default configuration file, such as
+  `~/.curlrc`. This prevents tracing configured there from recording text
+  or API keys. If you set a proxy or a custom CA certificate only in that
+  file, curl may connect directly or fail to connect.
 
 Check the destination before translating sensitive text. See
 `:help comment-translate-privacy` for cache behavior and data handling.

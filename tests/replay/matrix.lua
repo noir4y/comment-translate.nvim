@@ -24,7 +24,11 @@ package.loaded['plenary.job'] = {
             table.insert(data, line)
           end
         end
-        local valid = opts.command == 'curl' and vim.deep_equal(opts.args, { '--config', '-' })
+        local valid = opts.command == 'curl'
+          and (
+            vim.deep_equal(opts.args, { '--disable', '--config', '-' })
+            or vim.deep_equal(opts.args, { '--config', '-' })
+          )
         table.insert(requests, valid and table.concat(data, '\n') or false)
         opts.on_exit(job, 0)
       end,
