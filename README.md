@@ -185,6 +185,8 @@ Run these commands at the repository root. Translation tests use fake jobs.
 | Lint | `make lint` |
 | Run quick tests | `make test` |
 | Run one spec | `make test-file FILE=tests/parser_targets_spec.lua` |
+| Exercise mappings, editor events, and delayed replies | `make test-real-parsers FILE=tests/workflows_spec.lua` |
+| Check workflow requests and replay logic | `make test-real-parsers FILE=tests/replay_spec.lua` |
 | Run the full suite with pinned parsers | `make test-real-parsers` |
 | [Compare translation requests across revisions](tests/replay/README.md) | `tests/replay/compare HEAD main HEAD` |
 | Generate Vim help tags | `make docs` |
@@ -211,6 +213,10 @@ For changes to plugin code, tests, the Makefile, or the comparison workflow,
 [CI](.github/workflows/request-comparison.yml) runs `tests/replay/compare`
 once alongside the strict matrix. It uses the PR head's fixtures for both
 the merge base and the head. CI does not infer a pre-fix commit.
+
+The [replay guide](tests/replay/README.md) maps public workflows to tests
+and explains how to add cases. The comparison checks each translation
+attempt and fake HTTP body in order, including multi-comment batches.
 
 New failures, worsening cases, and incomplete results fail the job.
 A continuing failure only blocks the check if it gains a failure reason,
