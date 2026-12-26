@@ -1,3 +1,5 @@
+local M = {}
+
 local function expected_request(text)
   local escaped =
     text:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\n', '\\n'):gsub('\r', '\\r'):gsub('\t', '\\t')
@@ -13,11 +15,15 @@ local function mismatch(values, expected)
   return false
 end
 
-return function(cell)
-  local expected = cell.expected
+local function bodies(expected)
   if type(expected) ~= 'table' then
     expected = expected and { expected } or {}
   end
+  return expected, vim.tbl_map(expected_request, expected)
+end
+
+function M.check(cell)
+  local expected, http = bodies(cell.expected)
   local count = #expected
   local attempts, requests = cell.attempts, cell.requests
   local reasons = {}
@@ -31,9 +37,41 @@ return function(cell)
     if mismatch(attempts, expected) then
       table.insert(reasons, 'attempt_body')
     end
-    if mismatch(requests, vim.tbl_map(expected_request, expected)) then
+    if mismatch(requests, http) then
       table.insert(reasons, 'http_body')
     end
   end
   return { expected = count, attempts = #attempts, http = #requests, failures = reasons }
 end
+
+function M.changes(old, new)
+  local changes = {}
+  local attempts, requests = bodies(new.expected)
+  if #old.attempts ~= #new.attempts then
+    table.insert(changes, 'attempt_count')
+  end
+  if #old.requests ~= #new.requests then
+    table.insert(changes, 'http_count')
+  end
+  local function compare(field, a, b, expected)
+    local corrected = false
+    for i = 1, math.min(#a, #b) do
+      if a[i] ~= b[i] then
+        if b[i] ~= expected[i] then
+          table.insert(changes, field .. '_body')
+          return
+        end
+        corrected = true
+      end
+    end
+    if corrected then
+      local partial = #expected > 1 and mismatch(b, expected)
+      table.insert(changes, field .. (partial and '_corrected' or '_body'))
+    end
+  end
+  compare('attempt', old.attempts, new.attempts, attempts)
+  compare('http', old.requests, new.requests, requests)
+  return changes
+end
+
+return M

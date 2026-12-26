@@ -167,4 +167,4 @@ if plugin then
 end
 
 local outcome = dofile('tests/replay/outcome.lua')
-io.stdout:write(vim.json.encode(vim.tbl_map(outcome, cells)))
+io.stdout:write(vim.json.encode(vim.tbl_map(outcome.check, cells)))

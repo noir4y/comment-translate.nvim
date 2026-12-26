@@ -13,6 +13,7 @@ CASE = re.compile(r"php_(?:attributes|boundaries)/[A-Za-z0-9_-]{1,96}/"
                   r"(?:CursorHoldI?|manual|command|immersive|replace)")
 BODY = {"attempt_body", "http_body"}
 OUTCOMES = BODY | {"attempt_count", "http_count"}
+CORRECTIONS = {"attempt_corrected", "http_corrected"}
 
 
 def require(condition):
@@ -84,7 +85,9 @@ def summarize(report, code, refs):
     require(len(new) + len(continuing) + len(resolved) == len(old | current))
     changes = diff["changes"]
     for key, outcomes in changes.items():
-        require(key in after and identifiers(outcomes, OUTCOMES))
+        require(key in after)
+        allowed = OUTCOMES | CORRECTIONS if after[key]["expected"] > 1 else OUTCOMES
+        require(identifiers(outcomes, allowed))
     for key, cell in after.items():
         require(cell["expected"] == before[key]["expected"])
         require((key in review) == (cell["http"] > before[key]["http"]))

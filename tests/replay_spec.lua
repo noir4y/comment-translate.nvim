@@ -87,6 +87,26 @@ describe('request comparisons', function()
     assert.same({ 'attempt_count', 'http_count', 'http_body' }, result.cases.candidate.a.failures)
   end)
 
+  it('distinguishes a partial correction from a different incorrect batch member', function()
+    local function batch(first, last)
+      return {
+        expected = { 'one', 'two' },
+        attempts = { first, last },
+        requests = { 'data-urlencode = "q=' .. first .. '"', 'data-urlencode = "q=' .. last .. '"' },
+      }
+    end
+    local result = report({
+      base = { a = batch('wrong', 'same') },
+      before = { a = batch('one', 'same') },
+      candidate = { a = batch('one', 'changed') },
+    })
+    local diffs = result.comparisons
+    assert.same({ 'attempt_corrected', 'http_corrected' }, diffs.base_to_before.changes.a)
+    for _, diff in ipairs({ diffs.base_to_candidate, diffs.before_to_candidate }) do
+      assert.same({ 'attempt_body', 'http_body' }, diff.changes.a)
+    end
+  end)
+
   it('checks every fake HTTP body independently of the translation attempts', function()
     local good = { expected = 'ok', attempts = { 'ok' }, requests = { 'data-urlencode = "q=ok"' } }
     local bad = vim.deepcopy(good)

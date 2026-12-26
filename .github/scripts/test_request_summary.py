@@ -164,6 +164,12 @@ exit "$(cat status)"
                          changes={BATCH: ["attempt_count", "http_count"]})
         self.assertIn(f"`{BATCH}` | Worsened", self.check_job(1))
 
+    def test_partial_batch_correction_is_not_a_regression(self):
+        self.report["status"] = "fail"
+        self.old[BATCH] = self.new[BATCH] = outcome(2, 2, "attempt_body", "http_body")
+        self.diff.update(continuing=[BATCH], changes={BATCH: ["attempt_corrected", "http_corrected"]})
+        self.assertIn(f"`{BATCH}` | Continuing", self.check_job(0))
+
     def test_continuing_failure_without_regression(self):
         self.report["status"] = "fail"
         self.old[CONTROL] = self.new[CONTROL] = outcome(1, 0, "attempt_count", "http_count")
