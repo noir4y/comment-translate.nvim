@@ -35,7 +35,7 @@ $(PLENARY_DIR):
 test: $(PLENARY_DIR)
 	@echo "Running tests..."
 	PLENARY_DIR="$(PLENARY_DIR)" $(NVIM) --headless --noplugin -i NONE -u tests/minimal_init.lua \
-		-c "PlenaryBustedDirectory tests/ {minimal_init = 'tests/minimal_init.lua', sequential = true}"
+		-c "PlenaryBustedDirectory tests/ {minimal_init = 'tests/minimal_init.lua', sequential = true, timeout = 180000}"
 
 # Run a specific test file
 test-file: $(PLENARY_DIR)

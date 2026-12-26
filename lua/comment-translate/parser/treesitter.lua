@@ -1000,7 +1000,7 @@ end
 local function get_target_text(node, bufnr, injected, php_comment)
   local text = vim.treesitter.get_node_text(node, bufnr)
   if php_comment then
-    return php.comment(text)
+    return php.comment(text, true)
   end
   local slash_comment = node:type() == 'single_line_comment' or node:type() == 'js_comment'
   -- Restored comment forms need node-bounded cleaning even in the host tree.
@@ -1307,9 +1307,21 @@ function M.get_text_at_position(bufnr, row, col)
     -- regions. Gaps belong to the host or a sibling, not this injection.
     return tree_in_regions(range_cache, language_tree, position, parent_ranges)
   end
+  -- Resolve the insertion point before walking up to an enclosing PHP string.
+  -- The original and recovery trees must give the comment the same priority.
+  local function hover_node(root, is_php)
+    if is_php and previous_range then
+      local prev = root:named_descendant_for_range(unpack(previous_range))
+      if prev and prev:type() == 'comment' then
+        return prev
+      end
+    end
+    return root:named_descendant_for_range(row, col, row, col)
+  end
   local function resolve(language_tree, parent_ranges, ownership_ranges)
+    local is_php = language_tree.lang and language_tree:lang() == 'php'
     local tree = tree_at(language_tree, range, parent_ranges)
-    local node = tree and tree:root():named_descendant_for_range(row, col, row, col)
+    local node = tree and hover_node(tree:root(), is_php)
     local path_candidate = dockerfile_candidate(language_tree, tree, row, bufnr, dockerfile_cache)
     local target, category, target_range, withheld =
       find_target(node, row, col, bufnr, path_candidate)
@@ -1339,31 +1351,35 @@ function M.get_text_at_position(bufnr, row, col)
         previous_target
         and previous_target:type() == 'text'
         and language_tree == parser
-        and parser.lang
-        and parser:lang() == 'php'
+        and is_php
       then
         -- An explicit EOF can exclude the insertion point. Recover the
         -- container only; the markup resolver still requires an ending comment.
         tree, node, target = previous_tree, previous_node, previous_target
       elseif not previous_target and opaque_range(previous_node, bufnr) then
         tree, node = previous_tree, previous_node
+      elseif not tree and is_php then
+        tree = previous_tree
       end
     end
     local included = effective_ranges(range_cache, language_tree, tree, parent_ranges)
-    local is_php = language_tree.lang and language_tree:lang() == 'php'
     if is_php then
-      if not target or blocked then
+      if not tree or blocked then
         return nil, nil, true
       end
       local injected = language_tree ~= parser
       if injected and not php_scope(parser, bufnr, included) then
         return nil, nil, true
       end
-      if target:type() ~= 'text' then
-        if not php.ownership(tree, bufnr)(target) then
-          return nil, nil, true
-        end
-      elseif injected then
+      local owned, _, recovered = php.ownership(tree, bufnr, row, col, not target)
+      if recovered then
+        node = hover_node(recovered, true)
+        target, category = find_target(node, row, col, bufnr)
+      end
+      if not target or not owned(target) then
+        return nil, nil, true
+      end
+      if target:type() == 'text' and injected then
         if
           parser:lang() ~= 'markdown'
           or not initial_markup(target, bufnr)
@@ -1371,7 +1387,7 @@ function M.get_text_at_position(bufnr, row, col)
         then
           return nil, nil, true
         end
-      else
+      elseif target:type() == 'text' then
         local picked, kind = php_target(language_tree, target, range_cache, bufnr, range)
         if not picked and previous_range then
           local prev, previous_kind =
@@ -1548,9 +1564,10 @@ function M.get_all_comments(bufnr)
     for owner, tree in ipairs(trees) do
       local included = language_ranges[owner]
       local is_php = language_tree.lang and language_tree:lang() == 'php'
-      local owned = is_php
-        and (language_tree == parser or php_scope(parser, bufnr, included))
-        and php.ownership(tree, bufnr)
+      local owned, recovered_comments
+      if is_php and (language_tree == parser or php_scope(parser, bufnr, included)) then
+        owned, recovered_comments = php.ownership(tree, bufnr)
+      end
       local function candidates(range)
         if #included <= 1 then
           return included
@@ -1624,6 +1641,11 @@ function M.get_all_comments(bufnr)
         end
       end
       traverse(tree:root())
+      if recovered_comments then
+        for _, comment in ipairs(recovered_comments) do
+          traverse(comment)
+        end
+      end
     end
     if blocked then
       return

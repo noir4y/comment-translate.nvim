@@ -53,6 +53,25 @@ Reply in Japanese. Write tracked documentation in English.
   (`gh api user --jq .login` for gh). Stop unless it is `noir4y`. Verify the
   returned author after creation.
 
+### PHP recovery checks
+
+For a new boundary case, use the same input and expected requests with a
+clean prefix, XML and an earlier error. Derive the expectation from PHP
+and the target settings. A clean prefix can also misclassify text.
+
+| Rule | Enforced by `tests/parser_php_requests_spec.lua` |
+| --- | --- |
+| Resolve PHP insertion hover on the tree that owns the cursor before applying target settings. | At the end of a comment in an interpolation, both original and recovered PHP send only the enabled comment or nothing. Editing between the two keeps disabled comments silent and a real multiline string eligible. |
+| Verify a PHP restart from the source through the close. | After XML, a syntax error or a clean prefix, valid restarts send the exact target once. Invalid openers, unfinished literals and compiler stops produce zero attempts and requests. |
+| Verify heredoc and nowdoc ends against the source. | A label after Unicode whitespace leaves the apparent comment silent. A real terminator, including one after CR, restores the next comment once. Check repeated false labels with shortened markers both inside and outside the body. An unfinished body never permits a restart. |
+| Preserve complete statements across template tags. | Braces, nested blocks and alternative syntax spanning markup retain the enabled comment or string once, including a comment before a later branch error. |
+| Repair every shortened line comment, regardless of marker. | Repeated CR endings and mixed hash and slash comments send only the later real target. An omitted tail also excludes any nested string spanning it. |
+| Keep the same targets when only markup after a line-comment close changes. | Changing the following text to emoji, HTML or an empty line preserves the next comment. Hover and immersive checks also verify earlier comments and exclude disabled strings. |
+| Reject markup from a stale PHP tree after recovery. | A real HTML comment after a normal close sends once. Apparent markup inside an unfinished string or after a compiler stop sends nothing. |
+| Verify individual targets inside a recovered expression. | Hover sends the inner key and following literal separately. Complete nested literals retain their normal extraction, including quoted fragments in nowdocs. |
+| Reject a false comment without splitting a valid string. | Heredoc prose stays silent as a comment across edits. Hover still sends the complete enclosing string. Braced expressions send actual comments bounded by CR, LF or a closing tag. |
+| Bound PHP hover work on both successful and failed recovery. | Adjacent comments bound child visits on first and repeated hover. CR-separated omissions bound substring copies. Check reads and parser input for repeated errors before and after a tag, nested blocks and hidden tags while retaining the next comment exactly once. |
+
 ## Verification
 
 Use the Make targets in [Development](README.md#development) and

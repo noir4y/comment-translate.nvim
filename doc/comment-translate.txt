@@ -342,17 +342,39 @@ only the quoted fragment on the current line.
 
 PHP and Markdown                                 *comment-translate-php*
 With a PHP parser, hover on an interpolation or the outer quote can send
-the complete string, including inner quotes and newlines. It removes the
+the complete string, including inner quotes and newlines. At the end of a
+comment inside the interpolation, the comment takes priority. Disabling
+comments also suppresses hover there. The plugin removes the
 outer quotes and optional b/B prefix and preserves escapes. Literal parts
 and nested strings use the nearest string node. The plugin skips incomplete
 or erroneous string nodes.
+
+After a leading XML declaration or a PHP syntax error, hover and immersive
+mode can resume in a later PHP block. The plugin skips a target if it
+cannot verify the block boundary, the target type, or the extent of the
+text. A PHP line comment (`//` or `#`) ends at the first `?>`, CR, LF or
+end of file. In `??>` only the first question mark belongs to the comment.
+If the parser stops a comment early, the plugin skips that comment and
+parses the code again without the unparsed part of the comment. Hover and
+immersive mode use this second parse to find later comments in the same
+PHP block or a new one.
+
+When a closing tag interrupts a line comment in a braced expression, the
+plugin can verify the comment up to the tag even if the enclosing string
+is incomplete. The following markup cannot complete the string. Hover
+skips the incomplete string itself. Complete nested strings and comments
+remain eligible when both parses agree on their type, context and extent.
+
+Comment markers in heredoc and nowdoc text do not start PHP comments.
+Comments within a braced PHP expression in a heredoc remain eligible.
 
 In PHP templates, hover skips JavaScript identifiers, HTML tags, and HTML
 attributes. In simple, complete markup, hover can translate HTML text or
 comments and JavaScript or CSS strings or comments when enabled. The parsers
 must agree on the source range. Earlier PHP output, ambiguous markup, and
-missing or partial injections can prevent detection. Hover never sends the
-surrounding markup as a unit.
+missing or partial injections can prevent detection. After PHP recovery,
+hover skips markup that depends on the original parse. Hover never sends
+the surrounding markup as a unit.
 
 Without a PHP parser, detection requires a file starting with `<?php` and
 no closing tag. It recognizes comments and simple single-line quoted
