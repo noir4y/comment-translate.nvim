@@ -104,7 +104,7 @@ function M.backend(service, prepare)
 
     local job = Job:new({
       command = 'curl',
-      args = { '--config', '-' },
+      args = { '--disable', '--config', '-' },
       writer = writer,
       on_stderr = function() end,
       on_exit = function(j, exit_code)

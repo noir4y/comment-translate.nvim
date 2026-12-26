@@ -1,6 +1,7 @@
 ---@diagnostic disable: undefined-global
 
 local replay_case, unexpected_attempt = ...
+local curl_args = replay_case and { '--config', '-' } or { '--disable', '--config', '-' }
 
 describe('PHP translation requests', function()
   local api = vim.api
@@ -102,7 +103,10 @@ describe('PHP translation requests', function()
       -- Boolean comparisons keep both payloads out of failure diagnostics.
       assert.is_true(attempts[i] == body, 'Unexpected translation target')
       local job = requests[i]
-      assert.is_true(job.command == 'curl' and vim.deep_equal(job.args, { '--config', '-' }))
+      assert.is_true(
+        job.command == 'curl' and vim.deep_equal(job.args, curl_args),
+        'Unexpected curl arguments'
+      )
       local fields = {}
       for line in job.writer:gmatch('[^\n]+') do
         if line:match('^data%-urlencode') then

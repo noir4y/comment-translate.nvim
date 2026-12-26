@@ -11,6 +11,7 @@ describe('translate.google', function()
   local function setup_fake_job()
     job_state = {
       new_calls = 0,
+      start_calls = 0,
       exit_code = 0,
       stdout = '',
       stderr_lines = {},
@@ -29,6 +30,7 @@ describe('translate.google', function()
             return { job_state.stdout }
           end,
           start = function(job)
+            job_state.start_calls = job_state.start_calls + 1
             for _, line in ipairs(job_state.stderr_lines or {}) do
               job._opts.on_stderr(nil, line)
             end
@@ -55,9 +57,12 @@ describe('translate.google', function()
   end
 
   local function assert_uses_stdin_config(opts)
-    assert.equals('curl', opts.command)
-    assert.same({ '--config', '-' }, opts.args)
-    assert.is_string(opts.writer)
+    assert.is_true(opts.command == 'curl')
+    assert.is_true(
+      vim.deep_equal(opts.args, { '--disable', '--config', '-' }),
+      'Unexpected curl arguments'
+    )
+    assert.is_true(type(opts.writer) == 'string')
   end
 
   local function assert_args_do_not_contain(opts, needle)
@@ -89,14 +94,15 @@ describe('translate.google', function()
     return table.concat(result, '')
   end
 
-  local function config_value(writer, option)
+  local function config_values(writer, option)
     local prefix = option .. ' = "'
+    local values = {}
     for line in writer:gmatch('[^\n]+') do
       if line:sub(1, #prefix) == prefix then
-        return decode_curl_config_string(line:sub(#prefix + 1, -2))
+        table.insert(values, decode_curl_config_string(line:sub(#prefix + 1, -2)))
       end
     end
-    return nil
+    return values
   end
 
   local function has_config_line(writer, expected)
@@ -137,6 +143,7 @@ describe('translate.google', function()
 
   it('should keep translated text out of curl argv', function()
     config.setup({
+      cache = { enabled = false },
       max_length = 5000,
     })
     job_state.stdout = vim.fn.json_encode({
@@ -151,13 +158,15 @@ describe('translate.google', function()
 
     assert.equals('翻訳結果', result)
     assert.equals(1, job_state.new_calls)
+    assert.equals(1, job_state.start_calls)
     assert_uses_stdin_config(job_state.last_opts)
     assert_args_do_not_contain(job_state.last_opts, 'sensitive token')
     assert_args_do_not_contain(job_state.last_opts, 'sensitive%20token')
-    assert.is_true(has_config_line(job_state.last_opts.writer, 'get'))
-    assert.matches('translate%.googleapis%.com', config_value(job_state.last_opts.writer, 'url'))
-    assert.is_nil(config_value(job_state.last_opts.writer, 'url'):find('sensitive', 1, true))
-    assert.equals('q=sensitive token', config_value(job_state.last_opts.writer, 'data-urlencode'))
+    local writer = job_state.last_opts.writer
+    local url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ja&dt=t'
+    assert.is_true(has_config_line(writer, 'get'))
+    assert.is_true(vim.deep_equal({ url }, config_values(writer, 'url')))
+    assert.is_true(vim.deep_equal({ 'q=sensitive token' }, config_values(writer, 'data-urlencode')))
   end)
 
   it('should not include curl stderr details in failure notifications', function()

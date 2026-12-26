@@ -125,9 +125,12 @@ describe('translate.llm', function()
   end
 
   local function assert_uses_stdin_config(opts)
-    assert.equals('curl', opts.command)
-    assert.is_true(vim.deep_equal({ '--config', '-' }, opts.args))
-    assert.is_string(opts.writer)
+    assert.is_true(opts.command == 'curl')
+    assert.is_true(
+      vim.deep_equal(opts.args, { '--disable', '--config', '-' }),
+      'Unexpected curl arguments'
+    )
+    assert.is_true(type(opts.writer) == 'string')
   end
 
   local function assert_args_do_not_contain(opts, needle)
