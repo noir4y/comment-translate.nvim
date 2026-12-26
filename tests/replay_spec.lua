@@ -107,6 +107,25 @@ describe('request comparisons', function()
     end
   end)
 
+  it('keeps only count failures after correcting a duplicated single request', function()
+    local duplicate = {
+      expected = 'ok',
+      attempts = { 'ok', 'ok' },
+      requests = { 'data-urlencode = "q=ok"', 'data-urlencode = "q=ok"' },
+    }
+    for i = 1, 2 do
+      local wrong = vim.deepcopy(duplicate)
+      wrong.attempts[i] = 'wrong'
+      wrong.requests[i] = 'data-urlencode = "q=wrong"'
+      local result = report({ base = { a = wrong }, candidate = { a = duplicate } })
+      assert.same(
+        { 'attempt_count', 'http_count', 'attempt_body', 'http_body' },
+        result.cases.base.a.failures
+      )
+      assert.same({ 'attempt_count', 'http_count' }, result.cases.candidate.a.failures)
+    end
+  end)
+
   it('checks every fake HTTP body independently of the translation attempts', function()
     local good = { expected = 'ok', attempts = { 'ok' }, requests = { 'data-urlencode = "q=ok"' } }
     local bad = vim.deepcopy(good)

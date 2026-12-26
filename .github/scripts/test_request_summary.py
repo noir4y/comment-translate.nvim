@@ -242,7 +242,14 @@ exit "$(cat status)"
 
     def test_unsafe_identifier(self):
         key = "php_boundaries/private\n# heading/native/manual"
-        self.old[key] = self.new[key] = outcome(0, 0)
+        for cases in (self.old, self.new):
+            cases[key] = cases.pop(EXCLUDED)
+        self.check_job(2)
+
+    def test_unsafe_identifier_in_workflows(self):
+        key = "workflows/private\n# heading/native/replace"
+        for cases in (self.old, self.new):
+            cases[key] = cases.pop(BLOCK)
         self.check_job(2)
 
     def test_unsafe_failure(self):
