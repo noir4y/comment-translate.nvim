@@ -58,9 +58,11 @@ Reply in Japanese. Write tracked documentation in English.
 | Rule | Enforced by `tests/parser_php_requests_spec.lua` |
 | --- | --- |
 | Resolve PHP insertion hover on the tree that owns the cursor before applying target settings. | At the end of a comment in an interpolation, both original and recovered PHP send only the enabled comment or nothing. Editing between the two keeps disabled comments silent and a real multiline string eligible. |
-| A recovered block must respect opening tags, errors and compiler stops. | Function, immediate PHP restart and compiler halt cases after XML, an error and a clean prefix |
-| Verify the comment's context and the code that follows it. | Heredoc text vs. interpolation, unmatched quotes, CR, LF and closing tags, checked through fake HTTP |
-| Keep PHP hover reads proportional to the source size. | Single-line block comments, markup fragment growth and repeated lookups |
+| Verify a PHP restart from the source through the close. | After XML, a syntax error or a clean prefix, valid restarts send the exact target once. Invalid openers, unfinished literals and compiler stops produce zero attempts and requests. |
+| Keep the same targets when only markup after a line-comment close changes. | Changing the following text to emoji, HTML or an empty line preserves the next comment. Hover and immersive checks also verify earlier comments and exclude disabled strings. |
+| Verify individual targets inside a recovered expression. | Hover sends the inner key and following literal separately. Complete nested literals retain their normal extraction, including quoted fragments in nowdocs. |
+| Reject a false comment without splitting a valid string. | Heredoc prose stays silent as a comment across edits. Hover still sends the complete enclosing string. Braced expressions send actual comments bounded by CR, LF or a closing tag. |
+| Bound PHP hover work on both successful and failed recovery. | Repeated lookups, markup fragments, overlapping tags, function arguments, long strings and rejected prefixes check reads and parser input against source size while verifying requests or their absence. |
 
 ## Verification
 

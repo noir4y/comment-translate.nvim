@@ -13,6 +13,7 @@ describe('PHP translation requests', function()
   local get_text, get_lines = vim.treesitter.get_node_text, api.nvim_buf_get_lines
   local get_buf_text = api.nvim_buf_get_text
   local original_query, original_parser = query.get, vim.treesitter.get_parser
+  local string_parser = vim.treesitter.get_string_parser
   local original_timer, original_schedule = uv.new_timer, vim.schedule
   local original_notify, original_job = vim.notify, package.loaded['plenary.job']
   local original_show, original_translate = hover.show, translate.translate
@@ -54,6 +55,7 @@ describe('PHP translation requests', function()
     api.nvim_buf_get_text = get_buf_text
     language_tree.set_included_regions = set_regions
     query.get, vim.treesitter.get_parser = original_query, original_parser
+    vim.treesitter.get_string_parser = string_parser
     uv.new_timer, vim.schedule = original_timer, original_schedule
     vim.notify, hover.show, translate.translate = original_notify, original_show, original_translate
     require('comment-translate.autocmds').cleanup_all_timers()
@@ -528,6 +530,47 @@ describe('PHP translation requests', function()
       '<?php $s = "{$a->f(' .. (' '):rep(2048) .. '// test??>',
     },
     { 'required operand', '\n// ', terminator, operand },
+    { 'function argument', '\n// ', 'value)}"); ?>', '<?php foo("{$a->f(// test??>' },
+    { 'method body', '\n// ', '<hr>', '<?php class C { function f() { return "{$a->f(// test??>' },
+    { 'binary interpolation', '\n// ', '<hr>', '<?php function f() { return b"{$a->f(// test??>' },
+    {
+      'nested binary interpolation',
+      '\n// ',
+      '<hr>',
+      '<?php $s = "{$x->g(B"前 {$y} {$a->f(// test??>',
+    },
+    {
+      'enclosing block and array',
+      '\n// ',
+      '<hr>',
+      '<?php function f() { return ["{$a->f(// test??>',
+    },
+    {
+      'rejected prefix',
+      '\n// ',
+      '<hr>',
+      interrupted,
+      '<?php $x = ; $s = "{$a->f(// test??>',
+      rejected = true,
+    },
+    { 'markup after the close', '', '<hr>', operand },
+    { 'non-BMP markup after the close', '', '(🤗))}"; ?>', operand },
+    { 'nested quote before the close', '', terminator, '<?php $s = "{$a->f("[", // test??>' },
+    { 'earlier interpolation', '', '<hr>', '<?php $s = "pre {$x} {$a->f(// test??>' },
+    { 'quoted closing tag', '', '<hr>', '<?php $s = "{$a->f("??>", // test??>' },
+    {
+      'quoted closing tag after a long prefix',
+      '\n// ',
+      '<hr>',
+      interrupted,
+      '<?php $s = "{$a->f("' .. ('x'):rep(2048) .. '?>", // test??>',
+    },
+    {
+      'variable named like a compiler stop',
+      '',
+      '<hr>',
+      '<?php $s = "{$a->f($__halt_compiler, // test??>',
+    },
     { 'required variable', '', '$' .. terminator, operand },
     { 'operand on a later line', '', '(\n    $long_variable_name_for_rhs\n))}"; ?>', operand },
     { 'space before operand', '', '(' .. (' '):rep(32) .. '$v))}"; ?>', operand },
@@ -546,9 +589,16 @@ describe('PHP translation requests', function()
       local lines = vim.split(xml .. '\n' .. blocks .. '\n' .. tail .. '\n<?php // 本文', '\n')
       vim.bo[buf].filetype = 'php'
       api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-      api.nvim_win_set_cursor(0, { #lines, 9 })
+      local cursor = case.rejected and { 2, assert(lines[2]:find('test')) - 1 } or { #lines, 9 }
+      api.nvim_win_set_cursor(0, cursor)
       require('comment-translate').setup({ cache = { enabled = false } })
       local bytes = 0
+      vim.treesitter.get_string_parser = function(input, lang, ...)
+        if lang == 'php' then
+          bytes = bytes + #input
+        end
+        return string_parser(input, lang, ...)
+      end
       local function offset(row, col)
         return api.nvim_buf_get_offset(buf, row) + col
       end
@@ -565,13 +615,182 @@ describe('PHP translation requests', function()
       end
       local read_bytes = track_reads()
       invoke('command')
-      verify('本文')
+      verify(not case.rejected and '本文' or nil)
       local limit = 16 * offset(#lines, 0)
       assert.is_true(bytes > 0 and bytes < limit, 'Repeatedly parsed the remaining PHP blocks')
       assert.is_true(read_bytes() < limit, 'Repeatedly read the remaining PHP blocks')
     end)
   end
   local incomplete = '<?php $x = ; ?>'
+  local descending = { xml }
+  for _, width in ipairs({ 1728, 576, 192, 64 }) do
+    local prefix = #descending == 1 and '' or '// '
+    table.insert(
+      descending,
+      prefix .. '<?php $s = "{$a->f("' .. ('x'):rep(width) .. '?>", // test??>'
+    )
+  end
+  table.insert(descending, '<hr>')
+  table.insert(descending, '<?php // 本文')
+  check('retain shorter blocks after widening past a quoted close', {
+    lines = descending,
+    row = #descending,
+    at = '本文',
+    hover = '本文',
+    immersive = { 'test?', 'test?', 'test?', 'test?', '本文' },
+  })
+  for _, marker in ipairs({ '//', '#' }) do
+    check('ordinary close at an interrupted comment / ' .. marker, {
+      lines = { xml, '<?php $s = "{$a->f($x + ' .. marker .. ' test?>', '<hr>', '<?php // 本文' },
+      row = 4,
+      at = '本文',
+      hover = '本文',
+      immersive = { 'test', '本文' },
+    })
+  end
+  check('earlier error in the same interrupted PHP block', {
+    lines = { '<?php $x = ;', '$s = "{$a->f(// 本文??>', '<hr>', '<?php // 後' },
+    row = 2,
+    at = '本文',
+  })
+  for _, prefix in ipairs({ { 'original', '' }, { 'XML', xml }, { 'error', incomplete } }) do
+    for _, tail in ipairs({
+      { 'ASCII', '(a))}"; ?>' },
+      { 'emoji', '(🤗))}"; ?>' },
+      { 'empty', '' },
+    }) do
+      check('PHP after an interrupted interpolation / ' .. prefix[1] .. ' / ' .. tail[1], {
+        profiles = php_profiles,
+        lines = { prefix[2], operand, tail[2], '<?php // 本文' },
+        row = 4,
+        at = '本文',
+        hover = '本文',
+        immersive = { 'test?', '本文' },
+      })
+    end
+  end
+  for _, case in ipairs({
+    { 'comment', '/* 本文 */', '本文', { '本文', 'test?', '後' } },
+    { 'string', '"本文",', '本文', { 'test?', '後' } },
+    { 'disabled string', '"// 本文",', nil, { 'test?', '後' } },
+    { 'binary string', 'b"本文",', '本文', { 'test?', '後' } },
+    { 'shell string', '`本文`,', '本文', { 'test?', '後' } },
+    { 'multiline string', '"本文\n続き",', '本文\n続き', { 'test?', '後' } },
+    { 'question mark', '// 本文?', '本文?', { '本文?', 'test?', '後' } },
+  }) do
+    check('target before the interrupted comment / ' .. case[1], {
+      lines = vim.split(
+        xml .. '\n<?php $s = "{$a->f(' .. case[2] .. '\n// test??>\n<hr>\n<?php // 後',
+        '\n'
+      ),
+      row = 2,
+      at = '本文',
+      targets = { comment = true, string = case[1] ~= 'disabled string' },
+      hover = case[3],
+      immersive = case[4],
+    })
+  end
+  local function heredoc_lines(prefix, body, tail, label)
+    return {
+      prefix,
+      '<?php $s = "{$a->f(<<<' .. (label or 'DOC'),
+      'hello',
+      body,
+      'DOC,',
+      '// test??>',
+      tail,
+      '<?php // 後',
+    }
+  end
+  for _, case in ipairs({
+    { 'heredoc', 'DOC', '本文' },
+    { 'nowdoc', "'DOC'", '前 "本文"' },
+  }) do
+    check('complete literal before an interrupted comment / ' .. case[1], {
+      lines = heredoc_lines(xml, case[3], '<hr>', case[2]),
+      row = 4,
+      at = '本文',
+      hover = '本文',
+      immersive = { 'test?', '後' },
+    })
+  end
+  for _, prefix in ipairs({ { 'original', '' }, { 'recovered', xml } }) do
+    check('complete interpolation enclosing literal comment text / ' .. prefix[1], {
+      lines = { prefix[2], '<?php $s = "{$a->f(<<<DOC', 'hello', '// 本文', 'DOC,', '42)}";' },
+      row = 2,
+      at = '$a',
+      hover = '{$a->f(<<<DOC\nhello\n// 本文\nDOC,\n42)}',
+    })
+  end
+  for _, case in ipairs({
+    { 'line marker', '// 本文' },
+    { 'block marker', '/* 本文 */' },
+    { 'braced expression', '{$b->g(/* 本文 */)}', '本文' },
+  }) do
+    check('heredoc before an interrupted comment / ' .. case[1], {
+      lines = heredoc_lines(xml, case[2], '<hr>'),
+      row = 4,
+      at = '本文',
+      targets = { comment = true, string = false },
+      hover = case[3],
+      immersive = case[3] and { '本文', 'test?', '後' } or { 'test?', '後' },
+    })
+  end
+  it('rechecks heredoc ownership after editing the same interrupted expression', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    vim.bo[buf].filetype = 'php'
+    require('comment-translate').setup({
+      cache = { enabled = false },
+      targets = { comment = true, string = false },
+    })
+    for _, body in ipairs({ '// 本文', '{$b->g(/* 本文 */)}', '/* 本文 */' }) do
+      api.nvim_buf_set_lines(buf, 0, -1, false, heredoc_lines('', body, '<hr>'))
+      api.nvim_win_set_cursor(0, { 4, assert(body:find('本文', 1, true)) - 1 })
+      invoke('command')
+      verify(body:sub(1, 1) == '{' and '本文' or nil)
+      attempts, requests = {}, {}
+    end
+  end)
+  for _, at in ipairs({ 'key', '本文' }) do
+    check('nested string before an interrupted comment / ' .. at, {
+      lines = {
+        xml,
+        '<?php $s = "{$a->f("{$b->g(\'key\')}本文", // test??>',
+        '<hr>',
+        '<?php // 後',
+      },
+      row = 2,
+      at = at,
+      hover = at,
+      immersive = { 'test?', '後' },
+    })
+  end
+  for _, enabled in ipairs({ true, false }) do
+    check('insertion at the preceding comment before a close / ' .. tostring(enabled), {
+      flows = { 'CursorHoldI' },
+      lines = { xml, '<?php $s = "{$a->f(// 本文', '// test??>', '<hr>', '<?php // 後' },
+      row = 2,
+      eol = true,
+      targets = { comment = enabled, string = true },
+      hover = enabled and '本文' or nil,
+    })
+  end
+  for _, invalid in ipairs({
+    { 'literal', '"text // test??>' },
+    { 'closed expression', '"{$a} // test??>' },
+    { 'escaped brace', '"\\{$a->f(// test??>' },
+    { 'open quote', '"{$a->f(\'// test??>' },
+    { 'open block comment', '"{$a->f(/* // test??>' },
+  }) do
+    check('apparent restart in an unfinished string / ' .. invalid[1], {
+      lines = { xml, '<?php $s = ' .. invalid[2], '<?php // 本文' },
+      row = 3,
+      at = '本文',
+      targets = { comment = true, string = false },
+    })
+  end
   local comment, quoted = '// テスト', '$s = "テスト";'
   local standalone = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
   for _, value in ipairs({ 'yes', 'no', 'invalid' }) do

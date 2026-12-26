@@ -316,6 +316,12 @@ parses the code again without the unparsed part of the comment. Hover and
 immersive mode use this second parse to find later comments in the same
 PHP block or a new one.
 
+When a closing tag interrupts a line comment in a braced expression, the
+plugin can verify the comment up to the tag even if the enclosing string
+is incomplete. The following markup cannot complete the string. Hover
+skips the incomplete string itself. Complete nested strings and comments
+remain eligible when both parses agree on their type, context and extent.
+
 Comment markers in heredoc and nowdoc text do not start PHP comments.
 Comments within a braced PHP expression in a heredoc remain eligible.
 
