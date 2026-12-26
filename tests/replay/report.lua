@@ -5,8 +5,8 @@ local function expected_request(text)
 end
 
 local function mismatch(values, expected)
-  for _, value in ipairs(values) do
-    if value ~= expected then
+  for i, value in ipairs(values) do
+    if value ~= expected[i] then
       return true
     end
   end
@@ -15,7 +15,10 @@ end
 
 local function outcome(cell)
   local expected = cell.expected
-  local count = expected and 1 or 0
+  if type(expected) ~= 'table' then
+    expected = expected and { expected } or {}
+  end
+  local count = #expected
   local attempts, requests = cell.attempts, cell.requests
   local reasons = {}
   if #attempts ~= count then
@@ -24,11 +27,11 @@ local function outcome(cell)
   if #requests ~= count then
     table.insert(reasons, 'http_count')
   end
-  if expected then
+  if count > 0 then
     if mismatch(attempts, expected) then
       table.insert(reasons, 'attempt_body')
     end
-    if mismatch(requests, expected_request(expected)) then
+    if mismatch(requests, vim.tbl_map(expected_request, expected)) then
       table.insert(reasons, 'http_body')
     end
   end
@@ -99,7 +102,7 @@ return function(runs)
     assert(vim.tbl_count(runs[role]) == #keys)
     for _, key in ipairs(keys) do
       local cell = runs[role][key]
-      assert(cell.expected == runs.base[key].expected)
+      assert(vim.deep_equal(cell.expected, runs.base[key].expected))
       cases[key] = outcome(cell)
       if #cases[key].failures > 0 then
         failures = failures + 1

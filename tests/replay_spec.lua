@@ -26,6 +26,43 @@ describe('request comparisons', function()
     assert.same({}, result.comparisons.base_to_candidate.review)
   end)
 
+  it('finds a newly reordered batch even when more cases pass', function()
+    local batch = {
+      expected = { 'first', 'second' },
+      attempts = { 'first', 'second' },
+      requests = { 'data-urlencode = "q=first"', 'data-urlencode = "q=second"' },
+    }
+    for _, field in ipairs({ 'attempts', 'requests' }) do
+      local reordered = vim.deepcopy(batch)
+      local values = reordered[field]
+      values[1], values[2] = values[2], values[1]
+      local result, summary = report({
+        base = { a = extra, b = extra, batch = batch },
+        candidate = { a = blocked, b = blocked, batch = reordered },
+      })
+      local diff = result.comparisons.base_to_candidate
+      assert.equals('fail', result.status)
+      assert.same({ 'a', 'b' }, diff.resolved)
+      assert.same({ 'batch' }, diff.new)
+      local reason = field == 'attempts' and 'attempt_body' or 'http_body'
+      assert.same({ reason }, result.cases.candidate.batch.failures)
+      assert.same({ reason }, diff.changes.batch)
+      assert.is_nil((vim.json.encode(result) .. summary):find('second', 1, true))
+    end
+  end)
+
+  it('counts missing and extra batch members at each boundary', function()
+    local expected = { 'one', 'two' }
+    local partial = {
+      expected = expected,
+      attempts = { 'one' },
+      requests = { 'data-urlencode = "q=one"', 'data-urlencode = "q=two"', 'extra' },
+    }
+    local result = report({ base = { a = partial }, candidate = { a = partial } })
+    assert.equals(2, result.cases.candidate.a.expected)
+    assert.same({ 'attempt_count', 'http_count', 'http_body' }, result.cases.candidate.a.failures)
+  end)
+
   it('checks every fake HTTP body independently of the translation attempts', function()
     local good = { expected = 'ok', attempts = { 'ok' }, requests = { 'data-urlencode = "q=ok"' } }
     local bad = vim.deepcopy(good)
@@ -96,6 +133,11 @@ describe('request comparisons', function()
     end)
     assert.has_error(function()
       register(matrix())
+    end)
+    assert.has_error(function()
+      register(function(check)
+        check({ id = 'invalid', expect = { 'first', false }, flows = { 'manual', 'command' } })
+      end)
     end)
   end)
 

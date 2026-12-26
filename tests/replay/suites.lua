@@ -18,7 +18,14 @@ return function(run, suites)
           if type(expected) == 'function' then
             expected = expected(profile, flow)
           end
-          assert(expected == false or type(expected) == 'string')
+          if type(expected) == 'table' then
+            assert(vim.islist(expected) and #expected > 0)
+            for _, body in ipairs(expected) do
+              assert(type(body) == 'string')
+            end
+          else
+            assert(expected == false or type(expected) == 'string')
+          end
           local result = run(case, profile, flow)
           result.expected = expected
           cells[key] = result
