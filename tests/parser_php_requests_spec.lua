@@ -497,6 +497,36 @@ describe('PHP translation requests', function()
   end
 
   local xml = '<?xml version="1.0" encoding="UTF-8"?>'
+  local function check_parser_work(lines, expected)
+    local bytes = 0
+    vim.treesitter.get_string_parser = function(input, lang, ...)
+      if lang == 'php' then
+        bytes = bytes + #input
+      end
+      return string_parser(input, lang, ...)
+    end
+    local function offset(row, col)
+      return api.nvim_buf_get_offset(buf, row) + col
+    end
+    language_tree.set_included_regions = function(parser, regions)
+      if parser:lang() == 'php' then
+        for _, region in ipairs(regions) do
+          for _, range in ipairs(region) do
+            local last = #range == 6 and 4 or 3
+            bytes = bytes + offset(range[last], range[last + 1]) - offset(range[1], range[2])
+          end
+        end
+      end
+      return set_regions(parser, regions)
+    end
+    local read_bytes = track_reads()
+    invoke('command')
+    verify(expected)
+    local limit = 16 * offset(#lines, 0)
+    assert.is_true(bytes > 0 and bytes < limit, 'Repeatedly parsed the remaining PHP blocks')
+    assert.is_true(read_bytes() < limit, 'Repeatedly read the remaining PHP blocks')
+  end
+
   local interrupted = '<?php $s = "{$a->f(// test??>'
   local operand = '<?php $s = "{$a->f($x + // test??>'
   local terminator = 'value)}"; ?>'
@@ -592,36 +622,904 @@ describe('PHP translation requests', function()
       local cursor = case.rejected and { 2, assert(lines[2]:find('test')) - 1 } or { #lines, 9 }
       api.nvim_win_set_cursor(0, cursor)
       require('comment-translate').setup({ cache = { enabled = false } })
-      local bytes = 0
-      vim.treesitter.get_string_parser = function(input, lang, ...)
-        if lang == 'php' then
-          bytes = bytes + #input
-        end
-        return string_parser(input, lang, ...)
-      end
-      local function offset(row, col)
-        return api.nvim_buf_get_offset(buf, row) + col
-      end
-      language_tree.set_included_regions = function(parser, regions)
-        if parser:lang() == 'php' then
-          for _, region in ipairs(regions) do
-            for _, range in ipairs(region) do
-              local last = #range == 6 and 4 or 3
-              bytes = bytes + offset(range[last], range[last + 1]) - offset(range[1], range[2])
-            end
-          end
-        end
-        return set_regions(parser, regions)
-      end
-      local read_bytes = track_reads()
-      invoke('command')
-      verify(not case.rejected and '本文' or nil)
-      local limit = 16 * offset(#lines, 0)
-      assert.is_true(bytes > 0 and bytes < limit, 'Repeatedly parsed the remaining PHP blocks')
-      assert.is_true(read_bytes() < limit, 'Repeatedly read the remaining PHP blocks')
+      check_parser_work(lines, not case.rejected and '本文' or nil)
     end)
   end
   local incomplete = '<?php $x = ; ?>'
+  local comments_only = { comment = true, string = false }
+  -- A clean prefix and both recovery paths must agree with PHP on the
+  -- same target. Use fixed expectations so a shared parser error fails too.
+  local function region(name, lines, row, expected, immersive, targets)
+    for _, prefix in ipairs({ { 'clean', '' }, { 'XML', xml }, { 'error', incomplete } }) do
+      check('region / ' .. name .. ' / ' .. prefix[1], {
+        profiles = php_profiles,
+        lines = vim.list_extend({ prefix[2] }, lines),
+        row = row + 1,
+        at = '本文',
+        targets = targets or comments_only,
+        hover = expected,
+        immersive = immersive,
+      })
+    end
+  end
+
+  for _, header in ipairs({ "b<<<'DOC'", 'B<<<"DOC"' }) do
+    region('binary quoted label ' .. header, {
+      '<?php $s = ' .. header,
+      '// 本文',
+      'DOC;',
+      '?>',
+    }, 2)
+  end
+  region('first terminator before a concatenated string', {
+    '<?php $s = <<<DOC',
+    'text',
+    "DOC . '",
+    'DOC;',
+    '// 本文??>',
+    "';",
+    '?>',
+  }, 5)
+  region('apparent interpolation in a string concatenated after a heredoc', {
+    '<?php $s = <<<DOC',
+    'text',
+    "DOC . '",
+    '{$a // 本文?>',
+    "';",
+    '?>',
+  }, 4)
+  for _, quote in ipairs({ '"', '`' }) do
+    region('interrupted interpolation after a heredoc / ' .. quote, {
+      '<?php $s = <<<DOC',
+      'text',
+      'DOC . ' .. quote,
+      '{$a // 本文?>',
+      quote .. ';',
+      '?>',
+      '<?php // 後',
+    }, 4, '本文', { '本文', '後' })
+  end
+  for _, case in ipairs({ { 'trim("', true }, { '<<<NEXT', true }, { "<<<'NEXT'" } }) do
+    check('expression after the first heredoc terminator / ' .. case[1], {
+      lines = {
+        xml,
+        '<?php $s = <<<DOC',
+        'text',
+        'DOC . ' .. case[1],
+        '{$a // 本文?>',
+        '<hr>',
+        '<?php // 後',
+      },
+      row = 5,
+      at = '本文',
+      targets = comments_only,
+      hover = case[2] and '本文' or nil,
+      immersive = case[2] and { '本文', '後' } or nil,
+    })
+  end
+
+  for _, tail in ipairs({ { '// 本文', { '先?', '本文' } }, { '$s = "本文";', '先?' } }) do
+    region('branch after overlapping close ' .. tail[1], {
+      '<?php if ($ok) { // 先??><p>yes</p><?php',
+      '} else {',
+      tail[1],
+      '} ?>',
+    }, 3, '本文', tail[2], { comment = true, string = true })
+  end
+
+  local branch_with_echo = {
+    '<?php if ($ok) { // 先??><p>yes</p><?php echo 1;',
+    '} else {',
+    '// 本文',
+    '} ?>',
+  }
+  region(
+    'statement after a hidden opening tag',
+    branch_with_echo,
+    3,
+    '本文',
+    { '先?', '本文' }
+  )
+  check('comment before the hidden opening tag', {
+    profiles = php_profiles,
+    lines = branch_with_echo,
+    at = '先',
+    hover = '先?',
+    immersive = { '先?', '本文' },
+  })
+
+  check('closing brace hidden by the line comment', {
+    lines = {
+      xml,
+      '<?php if ($ok) { // 先??><p>yes</p><?php echo 1; }',
+      'else {',
+      '// 本文',
+      '} ?>',
+    },
+    row = 4,
+    at = '本文',
+    hover = '本文',
+    immersive = { '先?', '本文' },
+  })
+  check('opening tag hidden before hash discovery', {
+    lines = {
+      '<?php if ($ok) { // 先??><p>yes</p><?php',
+      '} else {',
+      '// 本文',
+      '#',
+      '$s = "#?";',
+      '} ?>',
+    },
+    row = 3,
+    at = '本文',
+    targets = comments_only,
+    hover = '本文',
+    immersive = { '先?', '本文' },
+  })
+
+  it('releases the original tree after an overlapping close in a block', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    api.nvim_buf_set_lines(buf, 0, -1, false, branch_with_echo)
+    local function parse()
+      local parser = language_tree.new(buf, 'php', { injections = { php = '' } })
+      local tree = parser:parse(true)[1]
+      require('comment-translate.parser.php').ownership(tree, buf)
+      return setmetatable({ tree }, { __mode = 'v' })
+    end
+    local weak = parse()
+    local jit_runtime = rawget(_G, 'jit')
+    if jit_runtime then
+      jit_runtime.flush()
+    end
+    collectgarbage('collect')
+    collectgarbage('collect')
+    assert.is_nil(weak[1])
+  end)
+
+  region('an unterminated string after an overlapping close', {
+    '<?php if ($ok) { // 先??><p>yes</p><?php $s = "',
+    '} else {',
+    '// 本文',
+    '} ?>',
+  }, 3, nil, '先?')
+
+  check('leading XML in a continuous PHP fence', {
+    ft = 'markdown',
+    lines = { '```php', xml, '<?php', '// 本文', '?>', '```' },
+    row = 4,
+    at = '本文',
+    hover = '本文',
+    immersive = '本文',
+  })
+  later_php(
+    'XML following a UTF-8 BOM',
+    '\239\187\191' .. xml,
+    '// テスト',
+    'テスト',
+    'テスト'
+  )
+  later_php('XML following leading spaces', '   ' .. xml, '// テスト')
+
+  it('bounds reads for real terminators sharing one editor line', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    local lines = { xml, ('<?php $s=<<<DOC\rhi\rDOC; // ok??>'):rep(128), '<?php // 本文', '?>' }
+    vim.bo[buf].filetype = 'php'
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(0, { 3, 9 })
+    require('comment-translate').setup({ cache = { enabled = false }, targets = comments_only })
+    check_parser_work(lines, '本文')
+  end)
+
+  for _, label in ipairs({ 'DOC', "'DOC'" }) do
+    region('false terminator ' .. label, {
+      '<?php $s = <<<' .. label,
+      'text',
+      '　DOC;',
+      '// 本文',
+      'DOC;',
+      '?>',
+    }, 4)
+    region('indented terminator ' .. label, {
+      '<?php $s = <<<' .. label,
+      '  text',
+      '  DOC;',
+      '// 本文',
+      '?>',
+    }, 4, '本文', '本文')
+  end
+  for _, prefix in ipairs({ { 'clean', '' }, { 'XML', xml }, { 'error', incomplete } }) do
+    for _, case in ipairs({
+      { 'hidden label after a short comment', '<?php echo 1 #?? "', '; $s = <<<DOC', '　DOC;' },
+      {
+        'visible label after a short comment',
+        '<?php echo 1 #?? "abc"',
+        '; $s = <<<DOC',
+        '　DOC;',
+      },
+      { 'false labels separated by CR', '<?php', '$s = <<<DOC', '　DOC;\r　DOC;' },
+      { 'false labels separated by LF', '<?php', '$s = <<<DOC', '　DOC;\n　DOC;' },
+    }) do
+      local lines = { prefix[2], case[2], case[3], 'text' }
+      vim.list_extend(lines, vim.split(case[4], '\n'))
+      vim.list_extend(lines, { 'DOC;', '// MARK', '?>' })
+      check(case[1] .. ' / ' .. prefix[1], {
+        profiles = php_profiles,
+        lines = lines,
+        row = #lines - 1,
+        at = 'MARK',
+        targets = comments_only,
+        hover = 'MARK',
+        immersive = 'MARK',
+      })
+    end
+    for _, line in ipairs({ { 'prose', 'text\rDOC;' }, { 'label', '　DOC;\rDOC;' } }) do
+      for _, code in ipairs({
+        { 'string', "$t = '", "// MARK';" },
+        { 'stop', '__halt_compiler();', '// MARK' },
+      }) do
+        check(table.concat({ 'real CR end', prefix[1], line[1], code[1] }, ' / '), {
+          profiles = php_profiles,
+          lines = {
+            prefix[2],
+            '<?php $s = <<<DOC',
+            'text',
+            '　DOC;',
+            line[2],
+            code[2],
+            'DOC;',
+            code[3],
+            '?>',
+          },
+          row = 8,
+          at = 'MARK',
+          targets = comments_only,
+        })
+      end
+    end
+    for _, inner in ipairs({ { 'heredoc', 'DOC', '本文' }, { 'nowdoc', "'DOC'", '前 "本文"' } }) do
+      for _, body in ipairs({ { 'false label', '　DOC;' }, { 'ordinary line', 'other' } }) do
+        for _, outer in ipairs({
+          { 'interrupted', '// test??>', '<hr>', '<?php // 後', { 'test?', '後' } },
+          { 'complete', '0)}";', '?>' },
+        }) do
+          check(table.concat({ 'nested', prefix[1], inner[1], body[1], outer[1] }, ' / '), {
+            profiles = php_profiles,
+            lines = {
+              prefix[2],
+              '<?php $s = "{$a->f(<<<' .. inner[2],
+              'hello',
+              body[2],
+              inner[3],
+              'DOC,',
+              outer[2],
+              outer[3],
+              outer[4],
+            },
+            row = 5,
+            at = '本文',
+            hover = '本文',
+            immersive = outer[5],
+          })
+        end
+      end
+    end
+  end
+
+  for _, spaces in ipairs({ 0, 256 }) do
+    for _, branch in ipairs({
+      { 'direct', '', '?>a<?php } ?>' },
+      { 'multiple tags', '', '?>a<?php echo 1; ?>b<?php echo 2; ?>c<?php } ?>' },
+      { 'tag in a string', '$s = "?>";', '?>a<?php } ?>' },
+    }) do
+      check('hidden opener / ' .. branch[1] .. ' / ' .. spaces, {
+        profiles = php_profiles,
+        lines = {
+          xml,
+          '<?php ' .. (' '):rep(spaces) .. '$x = ; ?>',
+          '<?php // 前??><?php if ($ok) {',
+          branch[2],
+          '// MARK',
+          branch[3],
+          '<?php // NEXT',
+        },
+        row = 5,
+        at = 'MARK',
+        hover = 'MARK',
+        immersive = { '前?', 'MARK', 'NEXT' },
+        targets = comments_only,
+      })
+    end
+  end
+
+  for _, name in ipairs({ 'DOC', 'OTHER' }) do
+    region('label in a quoted argument after ' .. name, {
+      '<?php $s = <<<DOC',
+      '{$a->f(',
+      name .. ',',
+      '"foo',
+      '　DOC;"',
+      ')}',
+      'DOC;',
+      'echo 1 #?? "',
+      '; // 本文',
+      '?>',
+    }, 9, '本文', '本文')
+    for _, position in ipairs({ 'before', 'after' }) do
+      local lines = { '<?php $s = <<<DOC', '{$a->f(', name, ')}', 'DOC;', '// 本文', '?>' }
+      table.insert(lines, position == 'before' and 2 or 5, '　DOC;')
+      region(
+        'false label ' .. position .. ' an interpolated ' .. name,
+        lines,
+        7,
+        '本文',
+        '本文'
+      )
+    end
+  end
+
+  region('bare false labels followed by CRLF', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC\r',
+    '　DOC\r',
+    '// 非対象',
+    'DOC;',
+    '// 本文',
+    '?>',
+  }, 7, '本文', '本文')
+
+  it('bounds reads for false labels sharing one editor line', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    local lines =
+      { '<?php $s = <<<DOC', 'text', ('　DOC;\r'):rep(128) .. 'DOC;', '// 本文', '?>' }
+    vim.bo[buf].filetype = 'php'
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(0, { 4, 3 })
+    require('comment-translate').setup({ cache = { enabled = false }, targets = comments_only })
+    check_parser_work(lines, '本文')
+  end)
+
+  region('false restart in heredoc', {
+    '<?php $s = <<<"DOC"',
+    'text',
+    '　DOC;',
+    '?>',
+    '<?php // 本文',
+    'DOC;',
+    '?>',
+  }, 5)
+  region('control block closed inside a scanner comment', {
+    '<?php if ($ok) {',
+    '// 本文??>a<?php } ?>',
+    '<?php // 後',
+  }, 2, '本文?', { '本文?', '後' })
+  region('error in a later branch', {
+    '<?php if ($ok) {',
+    '// 本文',
+    '?>a<?php $x = ; ?>b<?php } ?>',
+  }, 2, '本文', '本文')
+  region('repeated false labels', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    '　DOC;',
+    'DOC;',
+    '// 本文',
+    '?>',
+  }, 6, '本文', '本文')
+  region('false labels in separate strings', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    'DOC;',
+    "$t = <<<'END'",
+    'text',
+    '　END;',
+    'END;',
+    '// 本文',
+    '?>',
+  }, 9, '本文', '本文')
+  region('false label before a hidden target', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    '$t = "',
+    'DOC;',
+    '// " . $本文 ;',
+    '?>',
+  }, 6, '" . $本文 ;', '" . $本文 ;')
+  region('false label before a shortened comment', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    'DOC;',
+    'echo 1 #?? "<?php // 本文"',
+    ';',
+    '?>',
+  }, 5)
+  region('short CR comment after a false label', {
+    '<?php $s = <<<DOC',
+    '　DOC;',
+    'DOC;',
+    "// a?\r$s = '<?php // 本文';",
+    '?>',
+  }, 4)
+  region('real CR terminator before a disabled string', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    '\rDOC;',
+    "$t = '",
+    'DOC;',
+    "// 本文';",
+    '?>',
+  }, 7)
+  region('real CR terminator before a compiler stop', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    '\rDOC;',
+    '__halt_compiler();',
+    'DOC;',
+    '// 本文',
+    '?>',
+  }, 7)
+  region('real CR terminator followed by a comment', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    '\rDOC;',
+    '// 本文',
+    'DOC;',
+    '?>',
+  }, 5, '本文', '本文')
+  region('shortened marker in heredoc prose', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    'echo 1 #?? "a";',
+    'DOC;',
+    '// 本文',
+    '?>',
+  }, 6, '本文', '本文')
+  for _, branch in ipairs({
+    { 'braces', '<?php if ($ok) {', '?>a<?php $x = ; ?>b<?php } ?>' },
+    { 'alternative syntax', '<?php if ($ok):', '?>a<?php $x = ; ?>b<?php endif; ?>' },
+    { 'hidden opener', '<?php // 前??><?php if ($ok) {', '?>a<?php } ?>', { '前?', '本文' } },
+  }) do
+    check('retain a branch after two earlier errors / ' .. branch[1], {
+      profiles = php_profiles,
+      lines = { xml, incomplete, branch[2], '// 本文', branch[3] },
+      row = 4,
+      at = '本文',
+      targets = comments_only,
+      hover = '本文',
+      immersive = branch[4] or '本文',
+    })
+  end
+  check('retain a branch after malformed open blocks', {
+    profiles = php_profiles,
+    lines = {
+      xml,
+      '<?php if ($ok) { $x = ; ?>',
+      '<?php if ($ok) { $x = ; ?>',
+      '<?php if ($ok) { $x = ; ?>',
+      '<?php if ($ok) {',
+      '// 本文',
+      '?>a<?php $x = ; ?>b<?php } ?>',
+      '<?php // 後',
+    },
+    row = 6,
+    at = '本文',
+    targets = comments_only,
+    hover = '本文',
+    immersive = { '本文', '後' },
+  })
+  region('disabled string after both repairs', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    'DOC;',
+    'echo 1 #?? "abc"',
+    '; $v = "<?php // 本文";',
+    '?>',
+  }, 6)
+  region('real comment after both repairs', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    'DOC;',
+    'echo 1 #?? "',
+    '; // 本文',
+    '?>',
+  }, 6, '本文', '本文')
+  region('interrupted interpolation after false label', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    'DOC;',
+    '$t = "{$v[// 本文??>',
+    '<hr>',
+    '<?php // 後',
+  }, 5, '本文?', { '本文?', '後' })
+  region('overlapping close in alternative syntax', {
+    '<?php if ($ok):',
+    '// 本文??>a<?php endif; ?>',
+    '<?php // 後',
+  }, 2, '本文?', { '本文?', '後' })
+  region('open block', {
+    '<?php if ($ok) {',
+    '// 本文',
+    '?>',
+    '<p>hi</p>',
+    '<?php } ?>',
+  }, 2, '本文', '本文')
+  region('alternative syntax across branches', {
+    '<?php if ($ok):',
+    '$s = "本文";',
+    '?>a<?php else: ?>b<?php endif; ?>',
+  }, 2, '本文', nil, { comment = false, string = true })
+  region('nested control flow', {
+    '<?php foreach ($xs as $x) { if ($x) {',
+    '// 本文',
+    '?>a<?php } ?>b<?php } ?>',
+  }, 2, '本文', '本文')
+  for _, pair in ipairs({
+    { 'two CRs', '// a?', '// b?' },
+    { 'hash then slash', '#?? "', '// b?' },
+    { 'slash then hash', '// a?', '#?? "' },
+    { 'hash then CR', '# a?', '# b?' },
+  }) do
+    region(pair[1], {
+      '<?php ' .. pair[2] .. '\r' .. pair[3] .. '\r?>',
+      '<?php // 本文',
+    }, 2, '本文', '本文')
+  end
+
+  region('real comment beyond false label', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    '// 非対象',
+    'DOC;',
+    '// 本文',
+    '?>',
+  }, 6, '本文', '本文')
+  region('unterminated after false label', {
+    '<?php $s = <<<DOC',
+    'text',
+    '　DOC;',
+    '// 非対象',
+    '?>',
+    '<?php // 本文',
+  }, 6)
+  region('close on comment inside control flow', {
+    '<?php if ($ok) {',
+    '// 本文?>a<?php } ?>',
+  }, 2, '本文', '本文')
+  for _, item in ipairs({
+    { 'syntax errors', incomplete },
+    { 'invalid statements after static calls', '<?php Foo::bar(); $x = ; ?>' },
+    {
+      'nested errors with real closing braces',
+      '<?php if ($ok) { $x = ; ?>',
+      { xml, incomplete },
+      ('<?php } ?>'):rep(64),
+    },
+    {
+      'nested errors in later branches',
+      '<?php if ($ok) { ?>a<?php $x = ; ?>',
+      { xml, incomplete },
+      ('<?php } ?>'):rep(64),
+    },
+    { 'unclosed blocks', '<?php if ($ok) { $x = ; ?>' },
+    { 'incomplete conditionals', '<?php $x = $ok ? 1 : ; ?>' },
+    { 'errors after a hidden close', incomplete, { '<?php // a??>', '/*' }, '*/ ?>' },
+    {
+      'errors after two restarts',
+      incomplete,
+      { xml, incomplete, '<?php // a??>', '/*' },
+      '*/ ?>',
+    },
+    { 'hidden syntax errors', incomplete, { xml, '<?php echo $x #?? /*?>' }, nil, '*/ 本文' },
+    { 'short comments', '<?php // a?\r// b?\r?>' },
+  }) do
+    it('bounds work across repeated ' .. item[1], function()
+      if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+        return pending('Run make test-real-parsers for pinned parsers and queries')
+      end
+      local lines = item[3] or { xml }
+      for _ = 1, 64 do
+        table.insert(lines, item[2])
+      end
+      if item[4] then
+        table.insert(lines, item[4])
+      end
+      table.insert(lines, '<?php // ' .. (item[5] or '本文'))
+      vim.bo[buf].filetype = 'php'
+      api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+      api.nvim_win_set_cursor(0, { #lines, 9 })
+      require('comment-translate').setup({ cache = { enabled = false } })
+      check_parser_work(lines, item[5] or '本文')
+    end)
+  end
+  it('bounds substring copies across CR-delimited omissions on one editor line', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    local prefix = '<?php echo 1 #?? "' .. ('\r; echo 2 #?? "'):rep(127) .. '\r; $s = <<<DOC'
+    local lines = { xml, prefix, '{$a->f(// 本文??>', '<hr>', '<?php // 後' }
+    vim.bo[buf].filetype = 'php'
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(0, { 3, 10 })
+    require('comment-translate').setup({ cache = { enabled = false } })
+    local methods = getmetatable('').__index
+    local sub, bytes = methods.sub, 0
+    methods.sub = function(input, ...)
+      local result = sub(input, ...)
+      if #input >= #prefix then
+        bytes = bytes + #result
+      end
+      return result
+    end
+    local ok, err = pcall(invoke, 'command')
+    methods.sub = sub
+    assert(ok, err)
+    verify('本文?')
+    assert.is_true(bytes < 16 * #prefix, 'Assemble each masked prefix in a single pass')
+  end)
+
+  it('bounds sibling visits for consecutive comments in an interpolation', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    local n = 128
+    local lines = { '<?php $s = "{$v ' .. ('/* note */ '):rep(n) .. '}";', '// 本文' }
+    vim.bo[buf].filetype = 'php'
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(0, { 2, 3 })
+    require('comment-translate').setup({ cache = { enabled = false } })
+    local root = original_parser(buf):parse()[1]:root()
+    local methods = getmetatable(root).__index
+    local visits, saved = 0, {}
+    for _, key in ipairs({ 'prev_sibling', 'next_sibling', 'child', 'named_child', 'iter_children' }) do
+      saved[key] = methods[key]
+      methods[key] = function(node, ...)
+        visits = visits + (key == 'iter_children' and node:child_count() or 1)
+        return saved[key](node, ...)
+      end
+    end
+    local ok, err = pcall(function()
+      invoke('command')
+      verify('本文')
+      assert.is_true(visits < 16 * n, 'Classify interpolation children once per literal')
+      api.nvim_win_set_cursor(0, { 1, assert(lines[1]:find('note')) - 1 })
+      for _ = 1, 2 do
+        visits, attempts, requests = 0, {}, {}
+        invoke('command')
+        verify('note')
+        assert.is_true(visits < n, 'Reuse verified interpolation context on subsequent hover')
+      end
+    end)
+    for key, method in pairs(saved) do
+      methods[key] = method
+    end
+    assert(ok, err)
+  end)
+
+  for _, item in ipairs({
+    { 'unbraced', '$x[' },
+    { 'escaped brace', '\\{$x[' },
+    { 'earlier expression', '{$b} $x[' },
+    { 'nested literal', '{$b->f("$x[' },
+    { 'braced', '{$x[', true },
+  }) do
+    check('interrupted subscript / ' .. item[1], {
+      profiles = php_profiles,
+      lines = { '<?php $s = "' .. item[2] .. ' // 本文?>', '<?php // 後' },
+      at = '本文',
+      targets = comments_only,
+      hover = item[3] and '本文' or nil,
+      immersive = item[3] and { '本文', '後' } or nil,
+    })
+  end
+  check('apparent restart in an unbraced subscript', {
+    lines = { incomplete, '<?php $s = "$x[// 本文??>', '0] <?php // 後', '";' },
+    row = 3,
+    at = '後',
+    targets = comments_only,
+  })
+  for _, quote in ipairs({ '"', '`' }) do
+    for _, braced in ipairs({ true, false }) do
+      local expr = '$x[/* 本文 */0]'
+      check('subscript after XML / ' .. quote .. tostring(braced), {
+        lines = {
+          xml,
+          '<?php $s = ' .. quote .. (braced and '{' .. expr .. '}' or expr) .. quote .. '; ?>',
+          '<?php // 後',
+        },
+        row = 2,
+        at = '本文',
+        targets = comments_only,
+        hover = braced and '本文' or nil,
+        immersive = braced and { '本文', '後' } or '後',
+      })
+    end
+  end
+
+  for _, braced in ipairs({ true, false }) do
+    check('interrupted shell subscript / ' .. tostring(braced), {
+      lines = { '<?php $s = `' .. (braced and '{' or '') .. '$x[// 本文??>', '<?php // 後' },
+      at = '本文',
+      targets = comments_only,
+      hover = braced and '本文?' or nil,
+      immersive = braced and { '本文?', '後' } or nil,
+    })
+  end
+
+  for _, item in ipairs({
+    { 'comment', '; // 先', '// 本文', '本文', { '先', '本文' } },
+    { 'string', ';', '$x = "本文";', '本文' },
+    { 'compiler stop', '; __halt_compiler();', '// 本文' },
+    { 'unfinished string', '; $x = "', '// 本文' },
+  }) do
+    check('second shortened hash comment / ' .. item[1], {
+      profiles = php_profiles,
+      lines = { '<?php echo 1 #?? "', '; echo 2 #?? "', item[2], '?>', '<?php ' .. item[3] },
+      row = 5,
+      at = '本文',
+      hover = item[4],
+      immersive = item[5],
+    })
+  end
+  check('shortened hash after a same-line restart', {
+    lines = { '<?php echo 1 #???><?php echo 2 #?? "', '; // 本文', '?>' },
+    row = 2,
+    at = '本文',
+    hover = '本文',
+    immersive = '本文',
+  })
+  check('a hash in a real string after a shortened comment', {
+    lines = { xml, '<?php echo 1 #?? "', '; $s = "前 #?? 本文";', '// 後' },
+    row = 3,
+    at = '本文',
+    hover = '前 #?? 本文',
+    immersive = '後',
+  })
+  check('do not send either shortened body', {
+    lines = { incomplete, '<?php echo 1 #?? "', '; echo 2 #?? 本文"', '; // 後', '?>' },
+    row = 3,
+    at = '本文',
+    immersive = '後',
+  })
+  it('bounds work when each shortened hash comment hides the next one', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    local lines = { xml, '<?php echo $x #?? /*' }
+    for _ = 2, 128 do
+      table.insert(lines, '; echo $y #?? /*')
+    end
+    table.insert(lines, '; // */ 本文')
+    table.insert(lines, '?>')
+    vim.bo[buf].filetype = 'php'
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(0, { #lines - 1, 8 })
+    require('comment-translate').setup({ cache = { enabled = false } })
+    check_parser_work(lines, '*/ 本文')
+  end)
+
+  for _, item in ipairs({
+    { 'markup', 'DOC', '{$a->f(', '<hr>', true },
+    { 'nested statement', 'DOC', '{$a->f(function () { return ', '<hr>', true },
+    { 'empty line', '"DOC"', '{$a->f(', '', true },
+    { 'emoji', 'DOC', '{$a->f(', '🤗', true },
+    { 'nowdoc', "'DOC'", '{$a->f(', '<hr>' },
+    { 'heredoc text', 'DOC', '', '<hr>' },
+    { 'escaped brace', 'DOC', '\\{$a->f(', '<hr>' },
+    { 'unbraced subscript', 'DOC', '$x[', '<hr>' },
+  }) do
+    check('interrupted heredoc / ' .. item[1], {
+      profiles = php_profiles,
+      lines = { '<?php $s = <<<' .. item[2], item[3] .. '// 本文??>', item[4], '<?php // 後' },
+      row = 4,
+      at = '後',
+      targets = comments_only,
+      hover = item[5] and '後' or nil,
+      immersive = item[5] and { '本文?', '後' } or nil,
+    })
+  end
+  check('interrupted heredoc after shortened hashes', {
+    profiles = php_profiles,
+    lines = {
+      xml,
+      '<?php echo 1 #?? "',
+      '; echo 2 #?? "',
+      '; echo 3 #?? "',
+      '; $s = <<<DOC',
+      '{$a->f(// 本文??>',
+      '<hr>',
+      '<?php // 後',
+    },
+    row = 6,
+    at = '本文',
+    hover = '本文?',
+    immersive = { '本文?', '後' },
+  })
+  for _, at in ipairs({ '非対象', '先' }) do
+    check('nested string spanning an omitted hash / ' .. at, {
+      profiles = php_profiles,
+      lines = {
+        '<?php $s = <<<DOC',
+        '{$a->f("先", "{$b->g(1 #?? "非対象',
+        ')}", // 本文??>',
+        '<hr>',
+        '<?php // 後',
+      },
+      row = 2,
+      at = at,
+      hover = at == '先' and '先' or nil,
+      immersive = { '本文?', '後' },
+    })
+  end
+  for _, expr in ipairs({ '{$a->f(', '$a[' }) do
+    check('shortened hash closing a heredoc expression / ' .. expr, {
+      profiles = php_profiles,
+      lines = {
+        xml,
+        '<?php echo 1 #?? "',
+        '; $s = <<<DOC',
+        expr .. '#?? "?>',
+        '<hr>',
+        '<?php // 後',
+      },
+      row = 6,
+      at = '後',
+      hover = expr == '{$a->f(' and '後' or nil,
+      immersive = expr == '{$a->f(' and '後' or nil,
+    })
+  end
+  for _, at in ipairs({ '先', '本文', '外' }) do
+    check('interrupted heredoc after XML / ' .. at, {
+      lines = { xml, '<?php $s = <<<DOC', '外 {$a->f("先", // 本文??>', '<hr>', '<?php // 後' },
+      row = 3,
+      at = at,
+      hover = at == '先' and '先' or at == '本文' and '本文?' or nil,
+      immersive = { '本文?', '後' },
+    })
+  end
+
+  it('rechecks the insertion point when editing interpolation and hash boundaries', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    vim.o.virtualedit = 'onemore'
+    vim.bo[buf].filetype = 'php'
+    require('comment-translate').setup({ cache = { enabled = false }, targets = comments_only })
+    local function lookup(lines, expected)
+      api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+      api.nvim_win_set_cursor(0, { #lines, #lines[#lines] })
+      attempts, requests = {}, {}
+      invoke('CursorHoldI')
+      verify(expected)
+    end
+    for _, prefix in ipairs({ '', xml, incomplete, '' }) do
+      local following = '<?php // 後'
+      lookup({ prefix, '<?php $s = "{$x[// 本文?>', following }, '後')
+      lookup({ prefix, '<?php $s = "$x[// 本文?>', following })
+      lookup({ prefix, '<?php $s = <<<DOC', '{$x[// 本文??>', '<hr>', following }, '後')
+      lookup({ prefix, "<?php $s = <<<'DOC'", '{$x[// 本文??>', '<hr>', following })
+      lookup({ prefix, '<?php echo 1 #?? "', '; echo 2 #?? "', '; ?>', following }, '後')
+      lookup({ prefix, '<?php echo 1 #?? "', '; echo 2 #?? "', '; $s = "?>', following })
+    end
+  end)
+
   local descending = { xml }
   for _, width in ipairs({ 1728, 576, 192, 64 }) do
     local prefix = #descending == 1 and '' or '// '
