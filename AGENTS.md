@@ -57,6 +57,7 @@ Reply in Japanese. Write tracked documentation in English.
 
 | Rule | Enforced by `tests/parser_php_requests_spec.lua` |
 | --- | --- |
+| Resolve PHP insertion hover on the tree that owns the cursor before applying target settings. | At the end of a comment in an interpolation, both original and recovered PHP send only the enabled comment or nothing. Editing between the two keeps disabled comments silent and a real multiline string eligible. |
 | A recovered block must respect opening tags, errors and compiler stops. | Function, immediate PHP restart and compiler halt cases after XML, an error and a clean prefix |
 | Verify the comment's context and the code that follows it. | Heredoc text vs. interpolation, unmatched quotes, CR, LF and closing tags, checked through fake HTTP |
 | Keep PHP hover reads proportional to the source size. | Single-line block comments, markup fragment growth and repeated lookups |

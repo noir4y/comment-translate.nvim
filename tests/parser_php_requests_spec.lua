@@ -652,17 +652,52 @@ describe('PHP translation requests', function()
     hover = '" . $sample ;',
     immersive = '" . $sample ;',
   })
-  for _, enabled in ipairs({ true, false }) do
-    check('insert at the end of a recovered interpolation comment / ' .. tostring(enabled), {
-      profiles = php_profiles,
-      flows = { 'CursorHoldI' },
-      lines = { xml, '<?php $s = "{$sample->f(// 本文', 'value)}"; ?>' },
-      row = 2,
-      eol = true,
-      targets = { comment = enabled, string = not enabled },
-      hover = enabled and '本文' or nil,
-    })
+  for _, prefix in ipairs({ { 'original', '' }, { 'recovered', xml } }) do
+    for _, targets in ipairs({
+      { comment = true, string = false },
+      { comment = false, string = true },
+      { comment = true, string = true },
+    }) do
+      local name = ('%s / comment=%s / string=%s'):format(
+        prefix[1],
+        tostring(targets.comment),
+        tostring(targets.string)
+      )
+      check('insert at the end of an interpolation comment / ' .. name, {
+        profiles = php_profiles,
+        flows = { 'CursorHoldI' },
+        lines = { prefix[2], '<?php $s = "{$sample->f(// 本文', 'value)}"; ?>' },
+        row = 2,
+        eol = true,
+        targets = targets,
+        hover = targets.comment and '本文' or nil,
+      })
+    end
   end
+  it('keeps the comment category across edits between original and recovered PHP', function()
+    if not vim.env.COMMENT_TRANSLATE_TEST_RTP then
+      return pending('Run make test-real-parsers for pinned parsers and queries')
+    end
+    vim.o.virtualedit = 'onemore'
+    vim.bo[buf].filetype = 'php'
+    require('comment-translate').setup({
+      cache = { enabled = false },
+      targets = { comment = false, string = true },
+    })
+    local function lookup(prefix, tail, expected)
+      local line = '<?php $s = "{$sample->f(' .. tail
+      api.nvim_buf_set_lines(buf, 0, -1, false, { prefix, line, 'value)}"; ?>' })
+      api.nvim_win_set_cursor(0, { 2, #line })
+      attempts, requests = {}, {}
+      invoke('command')
+      verify(expected)
+    end
+    for _, prefix in ipairs({ xml, '', incomplete, '<?php $x = 32; ?>' }) do
+      lookup(prefix, '# 本文')
+      lookup(prefix, '"key",', '{$sample->f("key",\nvalue)}')
+      lookup(prefix, '/* 本文 */')
+    end
+  end)
   for _, case in ipairs({
     { 'inside', 'sample', 'tail"; ?>', 'sample\ntail' },
     { 'after', 'sample";', '?>' },

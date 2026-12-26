@@ -299,7 +299,9 @@ only the quoted fragment on the current line.
 
 PHP and Markdown                                 *comment-translate-php*
 With a PHP parser, hover on an interpolation or the outer quote can send
-the complete string, including inner quotes and newlines. It removes the
+the complete string, including inner quotes and newlines. At the end of a
+comment inside the interpolation, the comment takes priority. Disabling
+comments also suppresses hover there. The plugin removes the
 outer quotes and optional b/B prefix and preserves escapes. Literal parts
 and nested strings use the nearest string node. The plugin skips incomplete
 or erroneous string nodes.

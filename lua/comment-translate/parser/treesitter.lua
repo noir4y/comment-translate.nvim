@@ -1307,16 +1307,27 @@ function M.get_text_at_position(bufnr, row, col)
     -- regions. Gaps belong to the host or a sibling, not this injection.
     return tree_in_regions(range_cache, language_tree, position, parent_ranges)
   end
+  -- Resolve the insertion point before walking up to an enclosing PHP string.
+  -- The original and recovery trees must give the comment the same priority.
+  local function hover_node(root, is_php)
+    if is_php and previous_range then
+      local prev = root:named_descendant_for_range(unpack(previous_range))
+      if prev and prev:type() == 'comment' then
+        return prev
+      end
+    end
+    return root:named_descendant_for_range(row, col, row, col)
+  end
   local function resolve(language_tree, parent_ranges, ownership_ranges)
+    local is_php = language_tree.lang and language_tree:lang() == 'php'
     local tree = tree_at(language_tree, range, parent_ranges)
-    local node = tree and tree:root():named_descendant_for_range(row, col, row, col)
+    local node = tree and hover_node(tree:root(), is_php)
     local path_candidate = dockerfile_candidate(language_tree, tree, row, bufnr, dockerfile_cache)
     local target, category, target_range, withheld =
       find_target(node, row, col, bufnr, path_candidate)
     if withheld then
       return nil, nil, true
     end
-    local is_php = language_tree.lang and language_tree:lang() == 'php'
     -- Insert-mode EOL lies at a comment's half-open end. Resolve only comments
     -- (or unparsed embedded content) there; do not expand string/code targets.
     if not target and previous_range then
@@ -1362,15 +1373,8 @@ function M.get_text_at_position(bufnr, row, col)
       end
       local owned, _, recovered = php.ownership(tree, bufnr, row, col, not target)
       if recovered then
-        node = recovered:named_descendant_for_range(row, col, row, col)
+        node = hover_node(recovered, true)
         target, category = find_target(node, row, col, bufnr)
-        -- At EOL the enclosing interpolation can hide the preceding comment.
-        if previous_range then
-          local prev = recovered:named_descendant_for_range(unpack(previous_range))
-          if prev and prev:type() == 'comment' then
-            node, target, category = prev, prev, 'comment'
-          end
-        end
       end
       if not target or (recovered and target:type() == 'text') then
         return nil, nil, true
