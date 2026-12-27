@@ -20,15 +20,17 @@ local function build(text, target_lang, source_lang)
 end
 
 local function extract(json)
-  local translated_text = ''
-  if json[1] and type(json[1]) == 'table' then
-    for _, item in ipairs(json[1]) do
-      if item[1] then
-        translated_text = translated_text .. item[1]
-      end
-    end
+  if type(json) ~= 'table' or type(json[1]) ~= 'table' then
+    return nil
   end
-  return translated_text
+  local parts = {}
+  for i, item in ipairs(json[1]) do
+    if type(item) ~= 'table' or type(item[1]) ~= 'string' then
+      return nil
+    end
+    parts[i] = item[1]
+  end
+  return table.concat(parts)
 end
 
 M.translate = request.backend('google', function()
