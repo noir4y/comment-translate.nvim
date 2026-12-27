@@ -44,7 +44,7 @@ describe('public translation workflows', function()
     end
     vim.notify = function(message, level)
       if level == vim.log.levels.ERROR or message:find('hover error', 1, true) then
-        failed = true
+        failed = message
       end
     end
 
@@ -64,10 +64,10 @@ describe('public translation workflows', function()
       original_job, send, original_notify
   end)
 
-  local function idle()
+  local function idle(expected_error)
     assert.equals(0, #attempts, 'Unexpected translation attempts')
     assert.equals(0, #jobs, 'Unexpected HTTP requests')
-    assert.is_false(failed, 'Unexpected translation error')
+    assert.is_true(failed == (expected_error or false), 'Unexpected translation error')
   end
 
   local function requested(text)
@@ -220,6 +220,23 @@ describe('public translation workflows', function()
     inline({})
     keys('<Leader>tt')
     idle()
+  end)
+
+  it('continues immersive translation after a malformed Google segment', function()
+    configure()
+    keys('<Leader>tt')
+    finish('first', true)
+    finish('last', 'two')
+    inline({ { 2, ' → two' } })
+  end)
+
+  it('preserves the selection after a malformed Google segment', function()
+    configure()
+    local before = api.nvim_buf_get_lines(buf, 0, -1, false)
+    keys('gg0wve<Leader>tr')
+    finish('first', 42)
+    assert.is_true(vim.deep_equal(before, api.nvim_buf_get_lines(buf, 0, -1, false)))
+    idle('Translation failed')
   end)
 
   it('sends nothing in immersive mode with only strings enabled', function()

@@ -44,15 +44,16 @@ describe('translate.google', function()
   end
 
   local function await_callback(fn)
-    local done = false
+    local calls = 0
     local value = nil
     fn(function(result)
       value = result
-      done = true
+      calls = calls + 1
     end)
     assert.is_true(vim.wait(1000, function()
-      return done
+      return calls > 0
     end))
+    assert.equals(1, calls)
     return value
   end
 
@@ -139,6 +140,34 @@ describe('translate.google', function()
   after_each(function()
     vim.notify = original_notify
     vim.fn.executable = original_executable
+  end)
+
+  it('rejects malformed responses without caching partial translations', function()
+    config.setup({ cache = { enabled = true } })
+    local function translate(cb)
+      google.translate('sample', 'ja', 'en', cb)
+    end
+
+    local invalid = {
+      '42',
+      'null',
+      '{"error":"unexpected"}',
+      '[false]',
+      '[[["partial"],null]]',
+      '[[["partial"],{}]]',
+      '[[["partial"],[false]]]',
+      '[[["partial"],[123]]]',
+    }
+    for i, response in ipairs(invalid) do
+      job_state.stdout = response
+      assert.is_nil(await_callback(translate))
+      assert.equals(i, job_state.start_calls)
+    end
+
+    job_state.stdout = '[[["文","sample",null],["章",""]],null,"en"]'
+    assert.equals('文章', await_callback(translate))
+    assert.equals('文章', await_callback(translate))
+    assert.equals(#invalid + 1, job_state.start_calls)
   end)
 
   it('should keep translated text out of curl argv', function()
