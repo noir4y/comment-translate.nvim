@@ -1097,6 +1097,7 @@ local wrapper = {
   head = true,
   section = true,
   a = true,
+  button = true,
 }
 local embedded = { script_element = 'javascript', style_element = 'css' }
 
@@ -1145,16 +1146,15 @@ local function simple_unit(node, bufnr, depth, inside_button)
       and body:type() == 'raw_text'
       and not source(body):find('<!--', 1, true)
   end
-  if name == 'button' then
-    if inside_button or not start:match('^<button[> \t\n\f\r]') then
-      return false
-    end
-    inside_button = true
-  elseif not wrapper[name] then
+  if not wrapper[name] or start:match('^<([^> \t\n\f\r]+)') ~= name then
+    return false
+  end
+  local button = name == 'button'
+  if inside_button and button then
     return false
   end
   for i = 1, last - 1 do
-    if not simple_unit(node:named_child(i), bufnr, depth + 1, inside_button) then
+    if not simple_unit(node:named_child(i), bufnr, depth + 1, inside_button or button) then
       return false
     end
   end
