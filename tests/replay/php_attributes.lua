@@ -6,6 +6,7 @@ return function(check)
     for _, allowed in ipairs({ false, true }) do
       check({
         id = 'unquoted ' .. name .. (allowed and ' neighbor' or ' partial injection'),
+        location = allowed and 'neighbor' or 'attribute',
         profiles = profiles,
         lines = { '<button ' .. name .. '=/[/*sample*/;/*${}*/]/>ok</button><!-- 隣 -->' },
         at = allowed and '隣' or 'sample',
@@ -20,6 +21,7 @@ return function(check)
   local handler = [[<button onclick="`${x} /* sample */`; /* 隣 */">ok</button>]]
   check({
     id = 'disabled template string in an event handler',
+    location = 'attribute',
     profiles = profiles,
     lines = { handler },
     at = 'sample',
@@ -28,6 +30,7 @@ return function(check)
   })
   check({
     id = 'enabled template string in an event handler',
+    location = 'attribute',
     profiles = profiles,
     lines = { handler },
     at = 'sample',
@@ -36,6 +39,7 @@ return function(check)
   })
   check({
     id = 'actual comment following a template string',
+    location = 'attribute',
     profiles = profiles,
     lines = { handler },
     at = '隣',
@@ -44,6 +48,7 @@ return function(check)
   })
   check({
     id = 'template string at insertion EOL',
+    location = 'attribute',
     profiles = profiles,
     lines = { [[<button onclick="`${x} /* sample */]], [[`;">ok</button>]] },
     eol = true,
@@ -53,6 +58,7 @@ return function(check)
   })
   check({
     id = 'actual line comment at insertion EOL',
+    location = 'attribute',
     profiles = profiles,
     lines = { [[<button onclick="`${x}`; // 隣]], [[">ok</button>]] },
     eol = true,
@@ -68,6 +74,7 @@ return function(check)
   }) do
     check({
       id = 'semicolonless ' .. form[1],
+      location = 'attribute',
       profiles = profiles,
       lines = { form[2] },
       at = 'sample',
@@ -77,6 +84,7 @@ return function(check)
   end
   check({
     id = 'adjacent JavaScript operators and identifiers',
+    location = 'attribute',
     profiles = profiles,
     lines = {
       [[<button onclick="if(a&&b&&(a&mask)&&(a&notReady)&&copy===1){ /* 隣 */ }">ok</button>]],

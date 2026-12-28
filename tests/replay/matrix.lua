@@ -160,7 +160,7 @@ local suites = {}
 for _, name in ipairs(required) do
   local size = sizes[name]
   assert(type(size) == 'number' and size > 0)
-  if plugin or name == 'workflows' then
+  if plugin or name == 'workflows' or name == 'php_attributes' then
     suites[name] = { size = size, cases = dofile('tests/replay/' .. name .. '.lua') }
   end
 end

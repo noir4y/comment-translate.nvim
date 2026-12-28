@@ -76,6 +76,13 @@ def summarize(report, code, refs):
     require(Counter(key.split("/")[0] for key in before) == sizes)
     old, current = failed_cases(before), failed_cases(after)
     require((report["status"], code) == (("fail", 1) if current else ("pass", 0)))
+    targets = report["targets"]
+    require(targets.keys() == {key for key in after if key.startswith("php_attributes/")})
+    require(set(targets.values()) <= {"attribute", "neighbor"})
+    attributes = {key for key, target in targets.items() if target == "attribute"}
+    violations = {key for key in attributes if after[key]["attempts"] or after[key]["http"]}
+    historical = (current & attributes) - violations
+    neighbors = targets.keys() - attributes
 
     diff = report["comparisons"]["base_to_candidate"]
     new, continuing, resolved, review = (
@@ -102,12 +109,13 @@ def summarize(report, code, refs):
                 or BODY.intersection(changes.get(key, []), reasons)):
             worsened.add(key)
     mismatches = {key for key in current if BODY.intersection(after[key]["failures"])}
-    regression = bool(new or worsened)
+    blocked = bool(new or worsened or violations)
     groups = [
         ("New", new),
         ("Worsened", worsened),
         ("Resolved", resolved),
         ("Continuing", continuing - worsened),
+        ("Passed", violations - old - current),
     ]
     lines = [
         f"{len(after)} cases on Neovim {config['nvim']}",
@@ -116,24 +124,39 @@ def summarize(report, code, refs):
         "|---:|---:|---:|---:|---:|---:|",
         f"| {len(new)} | {len(continuing)} | {len(worsened)} "
         f"| {len(resolved)} | {len(review)} | {len(mismatches)} |",
+        "",
+        "| Historical-only attribute differences | Neighboring comment failures | Current violations |",
+        "|---:|---:|---:|",
+        f"| {len(historical)} | {len(current & neighbors)} | {len(violations)} |",
+        "",
+        "Unchanged replay differences alone do not block CI. CI blocks new or worsened failures "
+        "and any attempt or fake HTTP request for an excluded attribute.",
     ]
     if review:
         lines += ["", "Review each increase in fake HTTP requests, including those expected by the tests."]
-    if old or current:
-        lines += ["", "| Case | Outcome | Attempts | Fake HTTP | Failures, base → head | Request review |",
-                  "|---|---|---|---|---|---|"]
+    if old or current or violations:
+        lines += ["", "| Case | Replay outcome | Attempts | Fake HTTP | Failures, base → head "
+                  "| Request review | Current contract |",
+                  "|---|---|---|---|---|---|---|"]
     for outcome, keys in groups:
         for key in sorted(keys):
             left, right = before[key], after[key]
             request = ""
             if key in review:
-                request = "Failure" if key in current else "Expected by tests"
+                request = "Failure" if key in current or key in violations else "Expected by tests"
+            contract = ""
+            if key in violations:
+                contract = "Current violation (excluded attribute)"
+            elif key in historical:
+                contract = "Excluded attribute (historical only)"
+            elif key in neighbors:
+                contract = "Neighboring comment"
             lines.append(
                 f"| `{key}` | {outcome} | {left['attempts']} → {right['attempts']} "
                 f"| {left['http']} → {right['http']} | {', '.join(left['failures']) or 'pass'} "
-                f"→ {', '.join(right['failures']) or 'pass'} | {request} |"
+                f"→ {', '.join(right['failures']) or 'pass'} | {request} | {contract} |"
             )
-    return int(regression), "\n".join(lines)
+    return int(blocked), "\n".join(lines)
 
 
 def main():
@@ -152,7 +175,7 @@ def main():
         report = json.loads(run.stdout, object_pairs_hook=unique_object)
         status, details = summarize(report, run.returncode, refs)
         require(len(details.encode()) < 1_000_000)
-        title = "Regressions found" if status else "No regressions"
+        title = "Regression or current violation" if status else "No regressions"
     except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError,
             AttributeError, RecursionError):
         status, title, details = 2, "Comparison incomplete", f"Check the {stage}."
