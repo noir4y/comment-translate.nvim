@@ -2339,11 +2339,19 @@ describe('PHP translation requests', function()
     { 'missed script end', button .. '<script>// <</script>本文<script>foo()</script>' },
     { 'missed style end', button .. '<style>/* <</STYLE >本文<style> */</style>' },
     {
+      'missed script end before button',
+      '<script>// <</script>本文<script>foo()</script>' .. button,
+    },
+    { 'missed style end before button', '<style>/* <</STYLE >本文<style> */</style>' .. button },
+    {
       'similar script name',
-      button .. '<script>const s = "<</scripture>"; // 本文</script>',
+      '<script>const s = "<</scripture>"; // 本文</script>' .. button,
       '本文',
     },
-    { 'style comment', button .. '<style>/* 本文 */</style>', '本文' },
+    { 'style comment before button', '<style>/* 本文 */</style>' .. button, '本文' },
+    { 'style after button', button .. '<style>/* 本文 */</style>' },
+    { 'unquoted CSS URL', button .. '<style>p{background:url(/img/*本文*/a.png)}</style>' },
+    { 'script inside button', '<button><script>/* 本文 */</script></button>' },
   }) do
     check('button / ' .. form[1], {
       profiles = embedded,
@@ -2352,6 +2360,36 @@ describe('PHP translation requests', function()
       targets = comments_only,
       hover = form[3],
     })
+  end
+  check('CSS slashes after button', {
+    profiles = embedded,
+    lines = { button .. '<style>.x{--ratio:1//2;content:"本文";', '}</style>' },
+    at = '本文',
+    targets = comments_only,
+  })
+  check('JavaScript comment after CR following button', {
+    profiles = embedded,
+    lines = { button .. '<script>let x=1; x\r--> "本文"</script>' },
+    at = '本文',
+    targets = { comment = false, string = true },
+  })
+  for _, profile in ipairs(embedded) do
+    it('keeps embedded hover within its original prefix / ' .. profile, function()
+      local style = '<style>/* beside */</style>'
+      check_reuse(profile, '<p>前</p>', {
+        '<script>/* first */</script>',
+        '<div>' .. style .. button .. '</div>',
+        '<script>/* later */</script>',
+        '<!-- last -->',
+      }, function(lookup)
+        lookup(68, 5, 'last')
+        lookup(67, 11, nil, true)
+        lookup(66, 15, nil, true)
+        lookup(65, 11, 'first', true)
+        api.nvim_buf_set_lines(buf, 65, 66, false, { style })
+        lookup(67, 11, 'later')
+      end)
+    end)
   end
   check('CSS string', {
     profiles = embedded,

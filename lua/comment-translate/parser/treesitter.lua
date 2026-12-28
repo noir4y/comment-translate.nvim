@@ -1102,7 +1102,7 @@ local wrapper = {
 local embedded = { script_element = 'javascript', style_element = 'css' }
 
 -- Only accept complete, simple units. Attributes are context, never targets.
-local function simple_unit(node, bufnr, depth, inside_button)
+local function simple_unit(node, bufnr, depth)
   if depth > 64 then
     return false
   end
@@ -1155,16 +1155,15 @@ local function simple_unit(node, bufnr, depth, inside_button)
   if not wrapper[name] or start:match('^<([^> \t\n\f\r]+)') ~= name then
     return false
   end
-  local button = name == 'button'
-  if inside_button and button then
-    return false
-  end
+  local has_button = name == 'button'
   for i = 1, last - 1 do
-    if not simple_unit(node:named_child(i), bufnr, depth + 1, inside_button or button) then
+    local valid, child_button = simple_unit(node:named_child(i), bufnr, depth + 1)
+    if not valid or (name == 'button' and child_button) then
       return false
     end
+    has_button = has_button or child_button
   end
-  return true
+  return true, has_button
 end
 
 -- Remember only the continuous prefix of complete HTML units. Recheck the
@@ -1195,19 +1194,21 @@ local function valid_prefix(owner, fragment, node, bufnr)
       return false
     end
     local part = root:child(prefix.index)
-    if
-      not part
-      or part:has_error()
-      or not contains(fragment, { part:range() })
-      or not simple_unit(part, buf, 1, false)
-    then
+    local valid, has_button
+    if part and not part:has_error() and contains(fragment, { part:range() }) then
+      valid, has_button = simple_unit(part, buf, 1)
+    end
+    if not valid then
       prefix.blocked = true
       return false
+    end
+    if has_button and not prefix.before_button then
+      prefix.before_button = prefix.stop
     end
     prefix.index = prefix.index + 1
     prefix.stop = select(3, part:end_())
   end
-  return true
+  return node:type() ~= 'raw_text' or not prefix.before_button or finish <= prefix.before_button
 end
 
 local function embedded_target(tree, body, pos)
