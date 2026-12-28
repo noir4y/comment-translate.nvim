@@ -2,6 +2,8 @@ describe('request comparisons', function()
   local report = dofile('tests/replay/report.lua')
   local blocked = { expected = false, attempts = {}, requests = {} }
   local extra = { expected = false, attempts = { 'private' }, requests = {} }
+  local attribute = 'php_attributes/actual-line-comment-at-insertion-EOL/separate/CursorHoldI'
+  local neighbor = 'php_attributes/unquoted-onclick-neighbor/native/manual'
 
   if vim.env.COMMENT_TRANSLATE_TEST_REQUIRE_PARSERS == '1' then
     local function matrix(cwd, plugin)
@@ -30,13 +32,21 @@ describe('request comparisons', function()
         :wait()
     end
 
-    it('matches every public workflow against the documented requests', function()
+    it('checks public workflows and PHP hover against the current target rules', function()
       local child = matrix()
       assert.equals(0, child.code, 'Workflow replay incomplete')
       local cases = vim.json.decode(child.stdout)
-      assert.is_truthy(next(cases))
+      local targets = dofile('tests/replay/current.lua')(cases)
+      local sizes = vim.json.decode(table.concat(vim.fn.readfile('tests/replay/sizes.json'), '\n'))
+      assert.equals(sizes.php_attributes, vim.tbl_count(targets))
+      assert.equals(sizes.php_attributes + sizes.workflows, vim.tbl_count(cases))
       for key, cell in pairs(cases) do
-        assert.same({}, cell.failures, key)
+        if targets[key] == 'attribute' then
+          assert.equals(0, cell.attempts, key)
+          assert.equals(0, cell.http, key)
+        else
+          assert.same({}, cell.failures, key)
+        end
       end
     end)
 
@@ -62,6 +72,31 @@ describe('request comparisons', function()
       assert.are_not.equal(0, missing)
     end)
   end
+
+  it('separates historical differences from excluded requests and neighboring comments', function()
+    local silent = { expected = 'private', attempts = {}, requests = {} }
+    local sent = {
+      expected = 'private',
+      attempts = { 'private' },
+      requests = { 'data-urlencode = "q=private"' },
+    }
+    local result = report({
+      base = { [attribute] = silent, [neighbor] = silent },
+      candidate = { [attribute] = sent, [neighbor] = sent },
+    })
+    assert.equals('pass', result.status)
+    local current = dofile('tests/replay/current.lua')
+    local targets, before = current(result.cases.base)
+    assert.same({ [attribute] = 'attribute', [neighbor] = 'neighbor' }, targets)
+    assert.is_truthy(before:find('Historical differences for excluded attributes 1', 1, true))
+    assert.is_truthy(before:find('Neighboring comment failures 1', 1, true))
+    assert.is_truthy(before:find('Current violations 0', 1, true))
+    local _, after = current(result.cases.candidate)
+    assert.is_truthy(after:find('Current violations 1', 1, true))
+    assert.is_truthy(after:find('current violation ' .. attribute, 1, true))
+    assert.is_nil(after:find(neighbor, 1, true))
+    assert.is_nil((vim.json.encode(targets) .. before .. after):find('private', 1, true))
+  end)
 
   it('matches failures by key even when totals stay equal', function()
     local result = report({

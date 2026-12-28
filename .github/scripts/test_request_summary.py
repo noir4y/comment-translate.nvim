@@ -10,6 +10,8 @@ import unittest
 SCRIPT = Path(__file__).resolve().with_name("request_summary.py")
 EXCLUDED = "php_boundaries/implicit-close-blocked/native/manual"
 CONTROL = "php_boundaries/implicit-close-preceding/separate/CursorHold"
+ATTRIBUTE = "php_attributes/actual-line-comment-at-insertion-EOL/separate/CursorHoldI"
+NEIGHBOR = "php_attributes/unquoted-onclick-neighbor/native/command"
 BATCH = "workflows/php-xml-comment-enabled/native/immersive"
 BLOCK = "workflows/visual-block/native/replace"
 
@@ -46,14 +48,14 @@ exit "$(cat status)"
 """)
         runner.chmod(0o700)
         runner.with_name("sizes.json").write_text(json.dumps({
-            "php_boundaries": 2, "php_attributes": 1, "workflows": 3,
+            "php_boundaries": 2, "php_attributes": 2, "workflows": 3,
         }))
         (self.root / "expected").write_text(f"{self.head} {self.target} {self.head}")
         self.env["SECRET"] = "private"
         self.diff = dict(new=[], continuing=[], resolved=[], review=[], changes={})
         self.old = {
             EXCLUDED: outcome(0, 0), CONTROL: outcome(1, 1),
-            "php_attributes/neighbor/native/command": outcome(1, 1),
+            ATTRIBUTE: outcome(0, 0), NEIGHBOR: outcome(1, 1),
             "workflows/plain-string-disabled/fallback/manual": outcome(0, 0),
             BATCH: outcome(2, 2), BLOCK: outcome(1, 1),
         }
@@ -63,6 +65,7 @@ exit "$(cat status)"
         self.report = dict(
             status="pass",
             config=dict(revisions=self.revisions, nvim="0.13.0", cache=False, service="google"),
+            targets={ATTRIBUTE: "attribute", NEIGHBOR: "neighbor"},
             cases=dict(base=self.old, candidate=self.new),
             comparisons=dict(base_to_candidate=self.diff),
         )
@@ -130,6 +133,63 @@ exit "$(cat status)"
         summary = self.check_job(0)
         self.assertIn(f"`{CONTROL}` | Resolved | 0 → 1 | 0 → 1", summary)
         self.assertIn("Expected by tests", summary)
+
+    def test_unchanged_silence_distinguishes_attributes_from_neighboring_comments(self):
+        self.report["status"] = "fail"
+        for key in (ATTRIBUTE, NEIGHBOR):
+            self.old[key] = self.new[key] = outcome(1, 0, "attempt_count", "http_count")
+        self.diff.update(continuing=[ATTRIBUTE, NEIGHBOR])
+        summary = self.check_job(0)
+        self.assertIn("Historical-only attribute differences | Neighboring comment failures", summary)
+        self.assertIn("| 1 | 1 | 0 |", summary)
+        self.assertIn("Unchanged replay differences alone do not block CI", summary)
+        self.assertIn("Excluded attribute (historical only)", summary)
+
+    def test_excluded_attribute_resolves_historical_failure_but_blocks_ci(self):
+        self.old[ATTRIBUTE] = outcome(1, 0, "attempt_count", "http_count")
+        self.new[ATTRIBUTE] = outcome(1, 1)
+        self.diff.update(resolved=[ATTRIBUTE], review=[ATTRIBUTE],
+                         changes={ATTRIBUTE: ["attempt_count", "http_count"]})
+        summary = self.check_job(1)
+        self.assertIn(f"`{ATTRIBUTE}` | Resolved | 0 → 1 | 0 → 1", summary)
+        self.assertIn("| Failure | Current violation (excluded attribute) |", summary)
+        self.assertNotIn("Expected by tests", summary)
+
+    def test_verified_neighbor_is_reviewed_without_blocking(self):
+        self.old[NEIGHBOR] = outcome(1, 0, "attempt_count", "http_count")
+        self.diff.update(resolved=[NEIGHBOR], review=[NEIGHBOR],
+                         changes={NEIGHBOR: ["attempt_count", "http_count"]})
+        summary = self.check_job(0)
+        self.assertIn(f"`{NEIGHBOR}` | Resolved | 0 → 1 | 0 → 1", summary)
+        self.assertIn("| Expected by tests | Neighboring comment |", summary)
+
+    def test_excluded_attribute_blocks_even_when_both_revisions_pass(self):
+        self.old[ATTRIBUTE] = self.new[ATTRIBUTE] = outcome(1, 1)
+        summary = self.check_job(1)
+        self.assertIn(ATTRIBUTE, summary)
+        self.assertIn("Current violation (excluded attribute)", summary)
+
+    def test_excluded_attempt_without_http_blocks_ci(self):
+        self.report["status"] = "fail"
+        self.old[ATTRIBUTE] = outcome(1, 0, "attempt_count", "http_count")
+        self.new[ATTRIBUTE] = dict(expected=1, attempts=1, http=0, failures=["http_count"])
+        self.diff.update(continuing=[ATTRIBUTE], changes={ATTRIBUTE: ["attempt_count"]})
+        self.assertIn("Current violation (excluded attribute)", self.check_job(1))
+
+    def test_excluded_http_without_attempt_blocks_ci(self):
+        self.report["status"] = "fail"
+        self.old[ATTRIBUTE] = self.new[ATTRIBUTE] = dict(
+            expected=1, attempts=0, http=1, failures=["attempt_count"])
+        self.diff.update(continuing=[ATTRIBUTE])
+        self.assertIn("Current violation (excluded attribute)", self.check_job(1))
+
+    def test_missing_target(self):
+        del self.report["targets"][ATTRIBUTE]
+        self.check_job(2)
+
+    def test_unknown_target(self):
+        self.report["targets"][ATTRIBUTE] = "private"
+        self.check_job(2)
 
     def test_new_request_and_changed_body_fail(self):
         self.report["status"] = "fail"
