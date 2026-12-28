@@ -1097,6 +1097,7 @@ local wrapper = {
   head = true,
   section = true,
   a = true,
+  button = true,
 }
 local embedded = { script_element = 'javascript', style_element = 'css' }
 
@@ -1133,27 +1134,36 @@ local function simple_unit(node, bufnr, depth)
   local name = source(tag):lower()
   local start = source(open):lower()
   if
-    start:sub(2, -2):find('[<>]') or source(node:named_child(last)):lower() ~= '</' .. name .. '>'
+    start:sub(2, -2):find('[<>\v]')
+    or source(node:named_child(last)):lower() ~= '</' .. name .. '>'
   then
     return false
   end
   if embedded[kind] then
     local body = node:named_child(1)
-    return name .. '_element' == kind
-      and start == '<' .. name .. '>'
-      and last == 2
-      and body:type() == 'raw_text'
-      and not source(body):find('<!--', 1, true)
-  end
-  if not wrapper[name] then
-    return false
-  end
-  for i = 1, last - 1 do
-    if not simple_unit(node:named_child(i), bufnr, depth + 1) then
+    if
+      name .. '_element' ~= kind
+      or start ~= '<' .. name .. '>'
+      or last ~= 2
+      or body:type() ~= 'raw_text'
+    then
       return false
     end
+    local raw = source(body):lower()
+    return not raw:find('<!--', 1, true) and not raw:find('</' .. name .. '[>/ \t\n\f\r]')
   end
-  return true
+  if not wrapper[name] or start:match('^<([^> \t\n\f\r]+)') ~= name then
+    return false
+  end
+  local has_button = name == 'button'
+  for i = 1, last - 1 do
+    local valid, child_button = simple_unit(node:named_child(i), bufnr, depth + 1)
+    if not valid or (name == 'button' and child_button) then
+      return false
+    end
+    has_button = has_button or child_button
+  end
+  return true, has_button
 end
 
 -- Remember only the continuous prefix of complete HTML units. Recheck the
@@ -1184,19 +1194,21 @@ local function valid_prefix(owner, fragment, node, bufnr)
       return false
     end
     local part = root:child(prefix.index)
-    if
-      not part
-      or part:has_error()
-      or not contains(fragment, { part:range() })
-      or not simple_unit(part, buf, 1)
-    then
+    local valid, has_button
+    if part and not part:has_error() and contains(fragment, { part:range() }) then
+      valid, has_button = simple_unit(part, buf, 1)
+    end
+    if not valid then
       prefix.blocked = true
       return false
+    end
+    if has_button and not prefix.before_button then
+      prefix.before_button = prefix.stop
     end
     prefix.index = prefix.index + 1
     prefix.stop = select(3, part:end_())
   end
-  return true
+  return node:type() ~= 'raw_text' or not prefix.before_button or finish <= prefix.before_button
 end
 
 local function embedded_target(tree, body, pos)

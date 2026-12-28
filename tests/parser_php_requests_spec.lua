@@ -2253,6 +2253,144 @@ describe('PHP translation requests', function()
     at = 'sample',
     hover = '前 sample',
   })
+  local button = '<button>ok</button>'
+  local after_button = button .. '<!-- 隣 -->'
+  check('HTML comment after button', {
+    profiles = embedded,
+    lines = { after_button },
+    at = '隣',
+    targets = comments_only,
+    hover = '隣',
+  })
+  check('disabled comment after button', {
+    profiles = embedded,
+    lines = { after_button },
+    at = '隣',
+    targets = { comment = false, string = true },
+  })
+  check('comment before button', {
+    profiles = embedded,
+    lines = { '<!-- 前 -->' .. button },
+    at = '前',
+    targets = comments_only,
+    hover = '前',
+  })
+  for _, name in ipairs({ 'onclick', 'style', 'title' }) do
+    local line = '<button ' .. name .. '=/[/*sample*/;/*${}*/]/>ok</button><!-- 隣 -->'
+    for _, point in ipairs({ { 'attribute', 'sample' }, { 'neighbor', '隣', '隣' } }) do
+      check('button / unquoted ' .. name .. ' / ' .. point[1], {
+        profiles = embedded,
+        lines = { line },
+        at = point[2],
+        targets = comments_only,
+        hover = point[3],
+      })
+    end
+  end
+  local siblings = '<div><BUTTON title="hint"><span>内</span></button><p>外</p></div>'
+  for _, point in ipairs({
+    { 'tag', 'BUTTON' },
+    { 'attribute', 'hint' },
+    { 'inside', '内', '内' },
+    { 'after', '外', '外' },
+  }) do
+    for _, enabled in ipairs({ true, false }) do
+      check('button / ' .. point[1] .. ' / strings ' .. tostring(enabled), {
+        profiles = embedded,
+        lines = { siblings },
+        at = point[2],
+        targets = { comment = true, string = enabled },
+        hover = enabled and point[3],
+      })
+    end
+  end
+  for _, form in ipairs({
+    { 'missing close', '<button>ok' },
+    { 'wrong close', '<button>ok</span>' },
+    { 'wrong opening name', '<button.foo>ok</button>' },
+    { 'space before name', '< button>ok</button>' },
+    { 'invalid child name', '<button><span.foo>ok</span></button>' },
+    { 'invalid parent name', '<span.foo><button>ok</button></span>' },
+    { 'invalid preceding name', '<span.foo></span><button>ok</button>' },
+    { 'invalid following name', '<button></button><span.foo>ok</span>' },
+    { 'crossed tags', '<button><span>ok</button></span>' },
+    { 'nested buttons', '<button><span><button>ok</button></span></button>' },
+    { 'split opening tag', '<but<?php ?>ton>ok</button>' },
+    { 'split closing tag', '<button>ok</but<?php ?>ton>' },
+    { 'after XML', xml .. '<button>ok</button>' },
+    { 'after error', incomplete .. '<button>ok</button>' },
+  }) do
+    for _, point in ipairs({ { 'inside', 'ok' }, { 'after', '隣' } }) do
+      check('unverified button / ' .. form[1] .. ' / ' .. point[1], {
+        profiles = embedded,
+        lines = { form[2] .. '<!-- 隣 -->' },
+        at = point[2],
+      })
+    end
+  end
+  check('button without an HTML parser or injection', {
+    profiles = { 'missing', 'standalone' },
+    lines = { after_button },
+    at = '隣',
+  })
+  for _, form in ipairs({
+    { 'vertical tab in start tag', '<button a=x\vb=" title=">ok</button><!-- 本文 -->">' },
+    { 'tab between attributes', '<button a=x\tb=" title=">ok</button><!-- 本文 -->">', '本文' },
+    { 'missed script end', button .. '<script>// <</script>本文<script>foo()</script>' },
+    { 'missed style end', button .. '<style>/* <</STYLE >本文<style> */</style>' },
+    {
+      'missed script end before button',
+      '<script>// <</script>本文<script>foo()</script>' .. button,
+    },
+    { 'missed style end before button', '<style>/* <</STYLE >本文<style> */</style>' .. button },
+    {
+      'similar script name',
+      '<script>const s = "<</scripture>"; // 本文</script>' .. button,
+      '本文',
+    },
+    { 'style comment before button', '<style>/* 本文 */</style>' .. button, '本文' },
+    { 'style after button', button .. '<style>/* 本文 */</style>' },
+    { 'unquoted CSS URL', button .. '<style>p{background:url(/img/*本文*/a.png)}</style>' },
+    { 'script inside button', '<button><script>/* 本文 */</script></button>' },
+  }) do
+    check('button / ' .. form[1], {
+      profiles = embedded,
+      lines = { form[2] },
+      at = '本文',
+      targets = comments_only,
+      hover = form[3],
+    })
+  end
+  check('CSS slashes after button', {
+    profiles = embedded,
+    lines = { button .. '<style>.x{--ratio:1//2;content:"本文";', '}</style>' },
+    at = '本文',
+    targets = comments_only,
+  })
+  check('JavaScript comment after CR following button', {
+    profiles = embedded,
+    lines = { button .. '<script>let x=1; x\r--> "本文"</script>' },
+    at = '本文',
+    targets = { comment = false, string = true },
+  })
+  for _, profile in ipairs(embedded) do
+    it('keeps embedded hover within its original prefix / ' .. profile, function()
+      local style = '<style>/* beside */</style>'
+      check_reuse(profile, '<p>前</p>', {
+        '<script>/* first */</script>',
+        '<div>' .. style .. button .. '</div>',
+        '<script>/* later */</script>',
+        '<!-- last -->',
+      }, function(lookup)
+        lookup(68, 5, 'last')
+        lookup(67, 11, nil, true)
+        lookup(66, 15, nil, true)
+        lookup(65, 11, 'first', true)
+        api.nvim_buf_set_lines(buf, 65, 66, false, { style })
+        lookup(67, 11, 'later')
+      end)
+    end)
+  end
   check('CSS string', {
     profiles = embedded,
     lines = { '<style>p { content: "sample"; }</style>' },
