@@ -218,11 +218,15 @@ The [replay guide](tests/replay/README.md) maps public workflows to tests
 and explains how to add cases. The comparison checks each translation
 attempt and fake HTTP body in order, including multi-comment batches.
 
-New failures, worsening cases, and incomplete results fail the job.
-A continuing failure only blocks the check if it gains a failure reason,
-makes extra attempts or requests, or changes an incorrect body to another
-incorrect body. Review each increase in fake HTTP requests, even when the
-head matches the expected result.
+CI blocks new or worsening failures and incomplete comparisons. An unchanged
+difference from a historical fixture can give a local exit code of 1 without
+failing CI. A continuing failure worsens if it gains a failure reason, makes
+extra attempts or requests, or changes one incorrect body to another.
+
+CI also checks the [current PHP hover rules](doc/comment-translate.txt#L376-L388).
+Any attempt or fake HTTP request for an excluded HTML attribute fails the
+job, even if it satisfies a historical expectation. Review each increase
+in fake HTTP requests, including a verified comment after a button.
 
 Run `python3 -I .github/scripts/test_request_summary.py` to check the job
 summary and exit codes locally.

@@ -13,9 +13,10 @@ python3 -I .github/scripts/test_request_summary.py
 
 The first spec runs default mappings and editor events in headless Neovim.
 It controls hover dispatch and job completion so edits can occur before
-either step. The second checks the [workflow fixtures](workflows.lua)
-against the working tree and tests the comparison logic. The Python tests
-check the CI summary and exit status.
+either step. The second checks the [workflow fixtures](workflows.lua) and
+[PHP attribute cases](php_attributes.lua) against the working tree. It
+requires silence inside attributes and the exact comment after each
+button. The Python tests check the CI summary and exit status.
 
 | Workflow | Existing specs in `tests/` | Focused checks |
 | --- | --- | --- |
@@ -53,7 +54,7 @@ tests/replay/compare HEAD 1cffae2 705db9e --pre-fix 99f7615 > /tmp/requests.json
 The report on stderr lists new, continuing, and resolved failures for each
 pair. Counts show translation attempts and fake HTTP requests. `REVIEW`
 marks an increase in requests, even when the change fixes a failure.
-Check the IDs in each group even when the total number of failures falls.
+Compare case IDs even when the failure totals match.
 
 JSON on stdout records the resolved commits, Neovim version, parser and
 query revisions, and the following results.
@@ -61,6 +62,8 @@ query revisions, and the following results.
 - `cases` groups outcomes by `base`, optional `before`, and `candidate`.
   Each key combines the suite, case ID, parser profile, and entry point.
   Compare `attempts` and `http` to `expected` for each case.
+- `targets` maps each `php_attributes` key to `attribute` or `neighbor`.
+  The checkout supplies these labels even when you select older fixtures.
 - `comparisons` lists failed case IDs by transition, requests to review,
   and changes to counts and bodies. The runner disables caching, uses
   fake jobs for Google, and compares exact bodies in memory. Each
@@ -69,18 +72,40 @@ query revisions, and the following results.
   In `changes`, `attempt_corrected` and `http_corrected` mark a partial
   fix. Only corrected bodies changed, but another mismatch remains.
 
-| Exit | Status | Meaning |
+| Exit | Status | Result against the selected fixtures |
 | --- | --- | --- |
 | 0 | `pass` | The candidate passed, even if an older revision failed. |
 | 1 | `fail` | At least one candidate case failed. |
 | 2 | `incomplete` | Check the reported stage for missing history, dependencies, missing or duplicate cases, pending tests, or runner errors. |
 
-The 388 PHP attribute and tag boundary checks preserve the expectations
-from [#32](https://github.com/noir4y/comment-translate.nvim/pull/32).
-Some expect hover to send text that current PHP detection skips. A local
-comparison can therefore exit with 1 even when `make test-real-parsers`
-passes. [CI](../../README.md#request-comparison-in-pull-requests) blocks
-new failures, worsening failures, and incomplete comparisons.
+### Check historical PHP differences
+
+The PHP attribute and tag boundary cases preserve the expectations from
+[#32](https://github.com/noir4y/comment-translate.nvim/pull/32). The local
+exit code follows the selected fixtures. Check the current PHP rules
+separately, even when the candidate passes those fixtures.
+
+Run the [#69](https://github.com/noir4y/comment-translate.nvim/issues/69)
+comparison with both tags available.
+
+```sh
+tests/replay/compare v1.0.15 v1.0.14 v1.0.15 > /tmp/requests.json
+```
+
+On Neovim 0.13.0 both revisions fail the same 50 of 480 cases. The command
+exits with 1. All 50 cases expected one attempt and one request but saw
+neither.
+
+| Target | Cases | How to read the difference |
+| --- | ---: | --- |
+| Inside an HTML attribute | 26 | Hover correctly skips the attribute, including at two insertion points. Any attempt or request here violates the current rules. |
+| HTML comment after a button | 24 | Hover missed an eligible comment. After [#68](https://github.com/noir4y/comment-translate.nvim/issues/68), each comment should appear once at both boundaries. Review the increase. |
+
+The other 58 attribute cases already expect silence.
+[CI](../../README.md#request-comparison-in-pull-requests) allows unchanged
+differences because it checks for new or worsening failures. It also blocks
+incomplete comparisons and any candidate that tries to translate an
+excluded attribute, even if the historical report calls the case resolved.
 
 ## Reproduce past regressions
 
@@ -102,7 +127,8 @@ To reproduce [#35](https://github.com/noir4y/comment-translate.nvim/issues/35),
 use the history of #32. If the commits are missing, fetch them with
 `git fetch origin refs/pull/32/head` during setup. The following comparison
 shows 136 resolved and 128 new tag boundary failures between `base` and
-`before`. The candidate passes.
+`before`. The candidate passes the historical fixtures but sends text
+from attributes that hover now excludes.
 
 ```sh
 tests/replay/compare HEAD main a1e891d --pre-fix 81e62fb > /tmp/requests.json
