@@ -2253,6 +2253,81 @@ describe('PHP translation requests', function()
     at = 'sample',
     hover = '前 sample',
   })
+  local button = '<button>ok</button><!-- 隣 -->'
+  check('HTML comment after button', {
+    profiles = embedded,
+    lines = { button },
+    at = '隣',
+    targets = comments_only,
+    hover = '隣',
+  })
+  check('disabled comment after button', {
+    profiles = embedded,
+    lines = { button },
+    at = '隣',
+    targets = { comment = false, string = true },
+  })
+  check('comment before button', {
+    profiles = embedded,
+    lines = { '<!-- 前 --><button>ok</button>' },
+    at = '前',
+    targets = comments_only,
+    hover = '前',
+  })
+  for _, name in ipairs({ 'onclick', 'style', 'title' }) do
+    local line = '<button ' .. name .. '=/[/*sample*/;/*${}*/]/>ok</button><!-- 隣 -->'
+    for _, point in ipairs({ { 'attribute', 'sample' }, { 'neighbor', '隣', '隣' } }) do
+      check('button / unquoted ' .. name .. ' / ' .. point[1], {
+        profiles = embedded,
+        lines = { line },
+        at = point[2],
+        targets = comments_only,
+        hover = point[3],
+      })
+    end
+  end
+  local siblings = '<div><BUTTON title="hint"><span>内</span></button><p>外</p></div>'
+  for _, point in ipairs({
+    { 'tag', 'BUTTON' },
+    { 'attribute', 'hint' },
+    { 'inside', '内', '内' },
+    { 'after', '外', '外' },
+  }) do
+    for _, enabled in ipairs({ true, false }) do
+      check('button / ' .. point[1] .. ' / strings ' .. tostring(enabled), {
+        profiles = embedded,
+        lines = { siblings },
+        at = point[2],
+        targets = { comment = true, string = enabled },
+        hover = enabled and point[3],
+      })
+    end
+  end
+  for _, form in ipairs({
+    { 'missing close', '<button>ok' },
+    { 'wrong close', '<button>ok</span>' },
+    { 'wrong opening name', '<button.foo>ok</button>' },
+    { 'space before name', '< button>ok</button>' },
+    { 'crossed tags', '<button><span>ok</button></span>' },
+    { 'nested buttons', '<button><span><button>ok</button></span></button>' },
+    { 'split opening tag', '<but<?php ?>ton>ok</button>' },
+    { 'split closing tag', '<button>ok</but<?php ?>ton>' },
+    { 'after XML', xml .. '<button>ok</button>' },
+    { 'after error', incomplete .. '<button>ok</button>' },
+  }) do
+    for _, point in ipairs({ { 'inside', 'ok' }, { 'after', '隣' } }) do
+      check('unverified button / ' .. form[1] .. ' / ' .. point[1], {
+        profiles = embedded,
+        lines = { form[2] .. '<!-- 隣 -->' },
+        at = point[2],
+      })
+    end
+  end
+  check('button without an HTML parser or injection', {
+    profiles = { 'missing', 'standalone' },
+    lines = { button },
+    at = '隣',
+  })
   check('CSS string', {
     profiles = embedded,
     lines = { '<style>p { content: "sample"; }</style>' },
