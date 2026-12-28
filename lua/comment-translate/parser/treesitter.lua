@@ -1101,7 +1101,7 @@ local wrapper = {
 local embedded = { script_element = 'javascript', style_element = 'css' }
 
 -- Only accept complete, simple units. Attributes are context, never targets.
-local function simple_unit(node, bufnr, depth)
+local function simple_unit(node, bufnr, depth, inside_button)
   if depth > 64 then
     return false
   end
@@ -1145,11 +1145,16 @@ local function simple_unit(node, bufnr, depth)
       and body:type() == 'raw_text'
       and not source(body):find('<!--', 1, true)
   end
-  if not wrapper[name] then
+  if name == 'button' then
+    if inside_button or not start:match('^<button[> \t\n\f\r]') then
+      return false
+    end
+    inside_button = true
+  elseif not wrapper[name] then
     return false
   end
   for i = 1, last - 1 do
-    if not simple_unit(node:named_child(i), bufnr, depth + 1) then
+    if not simple_unit(node:named_child(i), bufnr, depth + 1, inside_button) then
       return false
     end
   end
@@ -1188,7 +1193,7 @@ local function valid_prefix(owner, fragment, node, bufnr)
       not part
       or part:has_error()
       or not contains(fragment, { part:range() })
-      or not simple_unit(part, buf, 1)
+      or not simple_unit(part, buf, 1, false)
     then
       prefix.blocked = true
       return false

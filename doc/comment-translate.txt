@@ -381,6 +381,11 @@ missing or partial injections can prevent detection. After PHP recovery,
 hover skips markup that depends on the original parse. Hover never sends
 the surrounding markup as a unit.
 
+For example, `targets.comment` allows hover on an HTML comment after a
+complete `<button>...</button>`. With `targets.string` enabled, hover can
+also send the button label or the text that follows the button. Nested
+buttons or PHP inside either tag can prevent detection.
+
 Without a PHP parser, detection requires a file starting with `<?php` and
 no closing tag. It recognizes comments and simple single-line quoted
 strings. Detection stops at unsupported quotes, escapes, PHP attributes,
