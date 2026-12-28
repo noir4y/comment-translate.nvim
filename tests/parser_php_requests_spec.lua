@@ -206,6 +206,52 @@ describe('PHP translation requests', function()
     return
   end
 
+  for _, form in ipairs({
+    { 'handler', [[<button onclick="`${x}`; // 隣]], '' },
+    { 'initial interpolation', [[<button title="${x} // 隣]], '' },
+    { 'space control', [[<button onclick="`${x}`; // 隣]], ' ' },
+  }) do
+    local lines = { '<?php // first', '?>', form[2], form[3] .. '">ok</button>', '<?php // last' }
+    for _, enabled in ipairs({ true, false }) do
+      for _, row in ipairs({ 1, 5 }) do
+        local body = row == 1 and 'first' or 'last'
+        check(('multiline %s / row %d / comments %s'):format(form[1], row, tostring(enabled)), {
+          profiles = { 'native', 'separate' },
+          lines = lines,
+          row = row,
+          at = body,
+          targets = { comment = enabled, string = true },
+          hover = enabled and body,
+          immersive = enabled and { 'first', 'last' },
+        })
+      end
+    end
+  end
+
+  for _, prefix in ipairs({
+    { 'clean', '' },
+    { 'XML', '<?xml version="1.0"?>' },
+    { 'error', '<?php ) ?>' },
+  }) do
+    local lines = {
+      prefix[2],
+      [[<button title="${x} // 隣]],
+      [[">ok</button>]],
+      '<p>// markup</p>',
+      [[<?php $s = 'unfinished]],
+      '<?php // unverified',
+    }
+    for _, point in ipairs({ { 2, '隣' }, { 4, 'markup' }, { 6, 'unverified' } }) do
+      check(('multiline exclusions / %s / row %d'):format(prefix[1], point[1]), {
+        profiles = { 'native', 'separate' },
+        lines = lines,
+        row = point[1],
+        at = point[2],
+        targets = { comment = true, string = false },
+      })
+    end
+  end
+
   local function track_reads()
     local bytes = 0
     local function count(read)
