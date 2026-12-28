@@ -1134,17 +1134,23 @@ local function simple_unit(node, bufnr, depth, inside_button)
   local name = source(tag):lower()
   local start = source(open):lower()
   if
-    start:sub(2, -2):find('[<>]') or source(node:named_child(last)):lower() ~= '</' .. name .. '>'
+    start:sub(2, -2):find('[<>\v]')
+    or source(node:named_child(last)):lower() ~= '</' .. name .. '>'
   then
     return false
   end
   if embedded[kind] then
     local body = node:named_child(1)
-    return name .. '_element' == kind
-      and start == '<' .. name .. '>'
-      and last == 2
-      and body:type() == 'raw_text'
-      and not source(body):find('<!--', 1, true)
+    if
+      name .. '_element' ~= kind
+      or start ~= '<' .. name .. '>'
+      or last ~= 2
+      or body:type() ~= 'raw_text'
+    then
+      return false
+    end
+    local raw = source(body):lower()
+    return not raw:find('<!--', 1, true) and not raw:find('</' .. name .. '[>/ \t\n\f\r]')
   end
   if not wrapper[name] or start:match('^<([^> \t\n\f\r]+)') ~= name then
     return false

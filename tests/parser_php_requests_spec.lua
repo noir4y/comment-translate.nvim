@@ -2253,23 +2253,24 @@ describe('PHP translation requests', function()
     at = 'sample',
     hover = '前 sample',
   })
-  local button = '<button>ok</button><!-- 隣 -->'
+  local button = '<button>ok</button>'
+  local after_button = button .. '<!-- 隣 -->'
   check('HTML comment after button', {
     profiles = embedded,
-    lines = { button },
+    lines = { after_button },
     at = '隣',
     targets = comments_only,
     hover = '隣',
   })
   check('disabled comment after button', {
     profiles = embedded,
-    lines = { button },
+    lines = { after_button },
     at = '隣',
     targets = { comment = false, string = true },
   })
   check('comment before button', {
     profiles = embedded,
-    lines = { '<!-- 前 --><button>ok</button>' },
+    lines = { '<!-- 前 -->' .. button },
     at = '前',
     targets = comments_only,
     hover = '前',
@@ -2329,9 +2330,29 @@ describe('PHP translation requests', function()
   end
   check('button without an HTML parser or injection', {
     profiles = { 'missing', 'standalone' },
-    lines = { button },
+    lines = { after_button },
     at = '隣',
   })
+  for _, form in ipairs({
+    { 'vertical tab in start tag', '<button a=x\vb=" title=">ok</button><!-- 本文 -->">' },
+    { 'tab between attributes', '<button a=x\tb=" title=">ok</button><!-- 本文 -->">', '本文' },
+    { 'missed script end', button .. '<script>// <</script>本文<script>foo()</script>' },
+    { 'missed style end', button .. '<style>/* <</STYLE >本文<style> */</style>' },
+    {
+      'similar script name',
+      button .. '<script>const s = "<</scripture>"; // 本文</script>',
+      '本文',
+    },
+    { 'style comment', button .. '<style>/* 本文 */</style>', '本文' },
+  }) do
+    check('button / ' .. form[1], {
+      profiles = embedded,
+      lines = { form[2] },
+      at = '本文',
+      targets = comments_only,
+      hover = form[3],
+    })
+  end
   check('CSS string', {
     profiles = embedded,
     lines = { '<style>p { content: "sample"; }</style>' },

@@ -386,6 +386,9 @@ complete `<button>...</button>`. With `targets.string` enabled, hover can
 also send the button label or the text that follows the button. Nested
 buttons or PHP inside either tag can prevent detection.
 
+Hover also skips markup when a start tag contains a vertical tab or the
+parsed script or style content includes its own HTML end tag.
+
 Without a PHP parser, detection requires a file starting with `<?php` and
 no closing tag. It recognizes comments and simple single-line quoted
 strings. Detection stops at unsupported quotes, escapes, PHP attributes,
