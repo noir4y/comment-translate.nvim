@@ -93,7 +93,10 @@ local function compare()
     end
   end
   stage = 'comparison'
-  return report(runs)
+  local result, summary = report(runs)
+  local current
+  result.targets, current = dofile('tests/replay/current.lua')(result.cases.candidate)
+  return result, current .. '\n' .. summary
 end
 
 local ok, report, summary = pcall(compare)
