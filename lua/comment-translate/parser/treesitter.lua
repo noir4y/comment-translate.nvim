@@ -273,6 +273,19 @@ local function get_parser(bufnr)
     return nil, true
   end
   local parsed, trees = pcall(parser.parse, parser, true)
+  -- A bad injection range can abort a child after PHP has finished. Only
+  -- trust a current host tree, never the partially updated injection graph.
+  local comments_only = false
+  if
+    not parsed
+    and lang == 'php'
+    and type(trees) == 'string'
+    and trees:find('Range value out of bounds', 1, true)
+    and parser:is_valid(true)
+  then
+    trees = parser:trees()
+    parsed, comments_only = true, true
+  end
   if not parsed or not trees or not trees[1] or not trees[1]:root() then
     return nil, lang == 'php' or lang == 'markdown'
   end
@@ -281,6 +294,7 @@ local function get_parser(bufnr)
     if not ok_scope or not whole then
       return nil, true
     end
+    return parser, nil, comments_only
   end
   local recovered, result, blocked = pcall(recover_python3, bufnr, parser, trees)
   -- A compatibility failure must never reactivate whole-buffer regex fallback.
@@ -1284,7 +1298,7 @@ function M.get_text_at_position(bufnr, row, col)
   if not config.config.targets.comment and not config.config.targets.string then
     return nil, nil, true
   end
-  local parser, blocked = get_parser(bufnr)
+  local parser, blocked, comments_only = get_parser(bufnr)
   if blocked == true or (blocked and row >= blocked) then
     return nil, nil, true
   end
@@ -1376,7 +1390,7 @@ function M.get_text_at_position(bufnr, row, col)
         node = hover_node(recovered, true)
         target, category = find_target(node, row, col, bufnr)
       end
-      if not target or not owned(target) then
+      if not target or (comments_only and category ~= 'comment') or not owned(target) then
         return nil, nil, true
       end
       if target:type() == 'text' and injected then
@@ -1516,7 +1530,7 @@ function M.get_all_comments(bufnr)
   if not config.config.targets.comment then
     return {}, true, {}
   end
-  local parser, blocked = get_parser(bufnr)
+  local parser, blocked, comments_only = get_parser(bufnr)
   if blocked == true then
     return {}, true, {}
   end
@@ -1630,7 +1644,7 @@ function M.get_all_comments(bufnr)
         end
 
         local range = opaque_node_range(node, bufnr)
-        if range and not blocked and not inside_host_target(node) then
+        if range and not blocked and not comments_only and not inside_host_target(node) then
           local ranges = #ancestors > 0 and intersect(range, candidates(range)) or { range }
           for _, clipped in ipairs(ranges) do
             table.insert(opaque, { range = clipped, language_tree = language_tree })
@@ -1647,7 +1661,7 @@ function M.get_all_comments(bufnr)
         end
       end
     end
-    if blocked then
+    if blocked or comments_only then
       return
     end
 
