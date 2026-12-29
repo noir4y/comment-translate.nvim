@@ -1309,7 +1309,7 @@ end
 ---@param row number
 ---@param col number
 ---@param active? vim.treesitter.LanguageTree
----@return string?, string?, boolean handled, table? fallback_range
+---@return string?, string?, boolean handled, table? fallback_range, string? category
 function M.get_text_at_position(bufnr, row, col, active)
   if not config.config.targets.comment and not config.config.targets.string then
     return nil, nil, true
@@ -1473,15 +1473,14 @@ function M.get_text_at_position(bufnr, row, col, active)
         local text = regex.get_string_at_position(bufnr, row, col, { target:range() })
         return text, 'string', true
       end
-      if target:type() == 'marginalia' then
-        return get_target_text(target, bufnr, language_tree ~= parser), 'bounded_comment', true
-      end
       if is_php and category == 'comment' then
         return get_target_text(target, bufnr, false, true), 'bounded_comment', true
       end
       return get_target_text(target, bufnr, language_tree ~= parser),
         language_tree == parser and node:type() or category,
-        true
+        true,
+        nil,
+        category
     end
     if blocked then
       -- A known compatibility boundary permits host targets only, never

@@ -100,7 +100,7 @@ function M.get_text_at_cursor(bufnr)
   row = row - 1
 
   local active, confirm = buffer_revision.parser_context(bufnr)
-  local text, node_type, handled, fallback_range =
+  local text, node_type, handled, fallback_range, category =
     treesitter.get_text_at_position(bufnr, row, col, active)
   if not text then
     if handled then
@@ -122,8 +122,7 @@ function M.get_text_at_cursor(bufnr)
   end
   if confirm then
     local fallback, kind = fallback_at_cursor(bufnr, row, col)
-    local category = node_type and node_type:find('comment') and 'comment' or 'string'
-    if text ~= fallback or category ~= kind then
+    if text ~= fallback or (category or node_type) ~= kind then
       return nil, node_type
     end
   end

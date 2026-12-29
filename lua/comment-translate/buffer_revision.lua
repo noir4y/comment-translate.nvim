@@ -45,7 +45,7 @@ function M.filetype_revision(bufnr, match)
   local current = state.filetype
   if not current or current.value ~= filetype then
     state.filetype = { value = filetype, redirects = 0 }
-    if filetype == '' and (current or match) then
+    if filetype == '' and current then
       -- Neovim may retain this highlighter even after clearing 'filetype'.
       state.filetype.cleared = setmetatable(
         { highlighter = vim.treesitter.highlighter.active[bufnr] },
@@ -97,6 +97,9 @@ function M.capture(bufnr, allow_unload)
     })
     require('comment-translate.autocmds').after_autocmds(function()
       pcall(vim.api.nvim_del_autocmd, listener)
+      if same_text() and M.filetype_revision(bufnr) ~= revision then
+        cancelled = true
+      end
       redirects = revision.redirects
     end)
   end

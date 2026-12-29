@@ -83,6 +83,12 @@ function M.setup_hover(config, parser, translate, ui)
     callback = ui.hover.reposition,
   })
 
+  -- An earlier FileType handler can request a translation before ours runs.
+  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].filetype ~= '' then
+      buffer_revision.filetype_revision(bufnr)
+    end
+  end
   vim.api.nvim_create_autocmd('FileType', {
     group = hover_group,
     callback = function(args)
