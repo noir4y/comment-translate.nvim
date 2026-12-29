@@ -83,6 +83,13 @@ function M.setup_hover(config, parser, translate, ui)
     callback = ui.hover.reposition,
   })
 
+  vim.api.nvim_create_autocmd('FileType', {
+    group = hover_group,
+    callback = function(args)
+      buffer_revision.filetype_revision(args.buf)
+    end,
+  })
+
   local settings = config.config
   if not settings.hover.enabled then
     return
