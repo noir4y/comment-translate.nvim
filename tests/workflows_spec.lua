@@ -245,6 +245,23 @@ describe('public translation workflows', function()
     end)
   end
 
+  for _, event in ipairs({ 'FileType', 'WinNew' }) do
+    it('discards a hover if ' .. event .. ' changes the source filetype during display', function()
+      python_comments()
+      vim.cmd.CommentTranslateHover()
+      api.nvim_create_autocmd(event, {
+        pattern = event == 'FileType' and 'markdown' or '*',
+        once = true,
+        callback = function()
+          vim.bo[buf].filetype = 'c'
+        end,
+      })
+      finish('define FIRST 1 // current', 'late')
+      assert.equals('c', vim.bo[buf].filetype)
+      popup(nil)
+    end)
+  end
+
   it('stops a pending batch and refreshes only comments in the new filetype', function()
     python_comments()
     keys('<Leader>tt')
