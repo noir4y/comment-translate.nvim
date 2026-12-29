@@ -72,6 +72,8 @@ local function select_clear(current, events, first)
       return
     end
   end
+  -- A replay can reject every candidate before the enclosing event resumes.
+  current.empty_events = events
 end
 
 local function observe_clear(bufnr, current, depth, match)
