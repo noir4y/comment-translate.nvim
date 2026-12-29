@@ -90,6 +90,10 @@ and falls back to English. To translate into Japanese, for example, add
 | | `:CommentTranslateHealth` | Check dependencies and parser support for this buffer. |
 | | `:CommentTranslateSetup` | Reset to defaults, including Google and automatic hover. |
 
+To replace a Visual selection, press `<leader>tr`. If you type the command
+in Visual mode, press `:` then `Ctrl-U` to clear the automatic range before
+typing `CommentTranslateReplace`. The command rejects line ranges.
+
 Run `:checkhealth comment-translate` for general checks. To customize or
 disable a mapping, see `:help comment-translate-keymaps`.
 
