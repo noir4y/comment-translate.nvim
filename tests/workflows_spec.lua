@@ -597,8 +597,45 @@ describe('public translation workflows', function()
     popup('fresh')
   end)
 
-  for _, replay in ipairs({ false, true }) do
-    it('keeps an explicit parser on an untyped buffer, event=' .. tostring(replay), function()
+  for _, pending in ipairs({ false, true }) do
+    it(
+      'checks the first filetype cleared by an earlier handler, pending=' .. tostring(pending),
+      function()
+        api.nvim_create_autocmd('FileType', {
+          pattern = 'lua',
+          once = true,
+          callback = function(event)
+            assert(vim.treesitter.get_parser(event.buf, 'lua'))
+            vim.bo[event.buf].filetype = ''
+          end,
+        })
+        configure()
+        untyped_buffer()
+        vim.bo[buf].commentstring = '-- %s'
+        api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first', '-- second' })
+        if pending then
+          api.nvim_win_set_cursor(0, { 2, 4 })
+          vim.cmd.CommentTranslateHover()
+          requested('second')
+        end
+        vim.bo[buf].filetype = 'lua'
+        assert.equals('', vim.bo[buf].filetype)
+        if pending then
+          finish('second', 'late')
+          popup(nil)
+        end
+        api.nvim_win_set_cursor(0, { 1, 7 })
+        vim.cmd.CommentTranslateHover()
+        popup(nil)
+        keys('<Leader>tt')
+        finish('second', 'new')
+        inline({ { 1, ' → new' } })
+      end
+    )
+  end
+
+  for _, replay in ipairs({ 'none', 'only', 'after reset' }) do
+    it('keeps an explicit parser on an untyped buffer, event=' .. replay, function()
       configure()
       untyped_buffer()
       assert.equals('', vim.bo[buf].filetype)
@@ -606,7 +643,11 @@ describe('public translation workflows', function()
       api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first' })
       api.nvim_win_set_cursor(0, { 1, 7 })
       assert(vim.treesitter.get_parser(buf, 'lua'))
-      if replay then
+      if replay == 'after reset' then
+        vim.bo[buf].filetype = ''
+        flush()
+      end
+      if replay ~= 'none' then
         vim.cmd('doautocmd FileType lua')
         assert.equals('', vim.bo[buf].filetype)
       end
