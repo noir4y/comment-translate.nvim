@@ -39,6 +39,17 @@ function M.forget(bufnr)
   tracked[bufnr] = nil
 end
 
+local function capture_highlighter(bufnr)
+  return setmetatable({ highlighter = vim.treesitter.highlighter.active[bufnr] }, { __mode = 'v' })
+end
+
+function M.finish_empty_event(bufnr)
+  local state = tracked[bufnr]
+  if state and state.filetype then
+    state.filetype.empty_event = nil
+  end
+end
+
 function M.filetype_revision(bufnr, match)
   local filetype = vim.bo[bufnr].filetype
   local state = track(bufnr)
@@ -50,20 +61,21 @@ function M.filetype_revision(bufnr, match)
     previous.redirects = previous.redirects + 1
   end
   local current = state.filetype
-  if filetype == '' and not current.cleared then
-    -- A handler can clear the first filetype before we see it. In that case
-    -- the empty FileType event arrives before the outer language's event.
-    if (previous and previous.value ~= '') or (current.empty_event and match and match ~= '') then
-      current.cleared = setmetatable(
-        { highlighter = vim.treesitter.highlighter.active[bufnr] },
-        { __mode = 'v' }
-      )
-    elseif match == '' and not current.empty_event then
-      current.empty_event = true
-      require('comment-translate.autocmds').after_autocmds(function()
-        current.empty_event = nil
-      end)
-    end
+  if filetype ~= '' or current.cleared then
+    return current
+  end
+
+  -- A handler can clear the first filetype before we see it. Snapshot the
+  -- highlighter at the inner event so a subsequent restart stays explicit.
+  if previous and previous.value ~= '' then
+    current.cleared = capture_highlighter(bufnr)
+  elseif match == '' and not current.empty_event and vim.fn.did_filetype() == 1 then
+    current.empty_event = capture_highlighter(bufnr)
+    require('comment-translate.autocmds').after_autocmds(function()
+      current.empty_event = nil
+    end)
+  elseif match and match ~= '' then
+    current.cleared = current.empty_event
   end
   return current
 end
@@ -71,7 +83,11 @@ end
 ---@return vim.treesitter.LanguageTree? selected
 ---@return boolean confirm_with_fallback
 function M.parser_context(bufnr)
-  local cleared = M.filetype_revision(bufnr).cleared
+  local revision = M.filetype_revision(bufnr)
+  local cleared = revision.cleared
+  if revision.empty_event and vim.fn.state('x') ~= '' then
+    cleared = revision.empty_event
+  end
   if not cleared then
     return nil, false
   end

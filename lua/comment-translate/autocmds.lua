@@ -96,6 +96,18 @@ function M.setup_hover(config, parser, translate, ui)
     end,
   })
 
+  -- On older Neovim versions did_filetype() is also true on an empty
+  -- assignment. OptionSet marks its end before a separate :doautocmd.
+  vim.api.nvim_create_autocmd('OptionSet', {
+    group = hover_group,
+    pattern = 'filetype',
+    callback = function()
+      if vim.v.option_old == '' and vim.v.option_new == '' then
+        buffer_revision.finish_empty_event(vim.api.nvim_get_current_buf())
+      end
+    end,
+  })
+
   local settings = config.config
   if not settings.hover.enabled then
     return
