@@ -634,7 +634,48 @@ describe('public translation workflows', function()
     )
   end
 
-  for _, replay in ipairs({ 'none', 'only', 'after reset' }) do
+  for _, restart in ipairs({ false, true }) do
+    it(
+      'refreshes inside a handler that cleared the filetype, restart=' .. tostring(restart),
+      function()
+        api.nvim_create_autocmd('FileType', {
+          pattern = 'lua',
+          once = true,
+          callback = function(event)
+            assert(vim.treesitter.get_parser(event.buf, 'lua'))
+            vim.bo[event.buf].filetype = ''
+            if restart then
+              vim.treesitter.stop(event.buf)
+              vim.treesitter.start(event.buf, 'lua')
+            end
+            vim.cmd.CommentTranslateToggle()
+          end,
+        })
+        configure()
+        untyped_buffer()
+        vim.bo[buf].commentstring = '-- %s'
+        api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', 'x=1-- second' })
+        vim.bo[buf].filetype = 'lua'
+        finish('first', 'one')
+        if restart then
+          finish('second', 'two')
+          inline({ { 0, ' → one' }, { 1, ' → two' } })
+        else
+          inline({ { 0, ' → one' } })
+        end
+        api.nvim_win_set_cursor(0, { 2, 7 })
+        vim.cmd.CommentTranslateHover()
+        if restart then
+          finish('second', 'new')
+          popup('new')
+        else
+          popup(nil)
+        end
+      end
+    )
+  end
+
+  for _, replay in ipairs({ 'none', 'only', 'same turn', 'after reset' }) do
     it('keeps an explicit parser on an untyped buffer, event=' .. replay, function()
       configure()
       untyped_buffer()
@@ -643,9 +684,11 @@ describe('public translation workflows', function()
       api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first' })
       api.nvim_win_set_cursor(0, { 1, 7 })
       assert(vim.treesitter.get_parser(buf, 'lua'))
-      if replay == 'after reset' then
+      if replay == 'after reset' or replay == 'same turn' then
         vim.bo[buf].filetype = ''
-        flush()
+        if replay == 'after reset' then
+          flush()
+        end
       end
       if replay ~= 'none' then
         vim.cmd('doautocmd FileType lua')
