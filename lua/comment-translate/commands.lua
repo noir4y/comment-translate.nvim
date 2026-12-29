@@ -142,7 +142,7 @@ function M.hover_translate()
     else
       vim.notify('Translation failed', vim.log.levels.ERROR)
     end
-  end)
+  end, nil, is_current)
 end
 
 function M.toggle_auto_hover()
@@ -380,7 +380,7 @@ function M.update_immersive(bufnr)
       if index <= total then
         process_next()
       end
-    end)
+    end, nil, is_current)
   end
 
   if config.is_configuring() then

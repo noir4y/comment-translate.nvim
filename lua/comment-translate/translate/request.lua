@@ -31,7 +31,8 @@ function M.backend(service, prepare)
   ---@param target_lang string
   ---@param source_lang? string
   ---@param callback fun(result: string?)
-  return function(text, target_lang, source_lang, callback)
+  ---@param can_send? fun(): boolean
+  return function(text, target_lang, source_lang, callback, can_send)
     if not callback then
       error('callback is required')
     end
@@ -119,7 +120,7 @@ function M.backend(service, prepare)
         end)
       end,
     })
-    if not is_current() then
+    if not is_current() or (can_send and not can_send()) then
       return finish(nil)
     end
     job:start()

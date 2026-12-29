@@ -86,7 +86,7 @@ function M.setup_hover(config, parser, translate, ui)
   vim.api.nvim_create_autocmd('FileType', {
     group = hover_group,
     callback = function(args)
-      buffer_revision.filetype_revision(args.buf)
+      buffer_revision.filetype_revision(args.buf, args.match)
     end,
   })
 
@@ -144,11 +144,14 @@ function M.setup_hover(config, parser, translate, ui)
             if not request_current then
               return
             end
+            local function still_current()
+              return is_current() and request_current()
+            end
             translate.translate(text, nil, nil, function(result)
-              if result and is_current() and request_current() then
+              if result and still_current() then
                 ui.hover.show(result, { source_text = text })
               end
-            end)
+            end, nil, still_current)
           end)
           if not ok then
             vim.notify('comment-translate: hover error', vim.log.levels.DEBUG)
@@ -347,7 +350,7 @@ function M.show_hover_on_demand()
     else
       vim.notify('Translation failed', vim.log.levels.ERROR)
     end
-  end)
+  end, nil, is_current)
 end
 
 return M

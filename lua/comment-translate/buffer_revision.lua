@@ -29,24 +29,30 @@ function M.capture_text(bufnr)
   end
 end
 
--- Observe changes on FileType and on access, including inside earlier handlers
--- and after a :noautocmd change.
-function M.filetype_revision(bufnr)
+-- An earlier FileType handler can restore the old value before we see the event.
+function M.filetype_revision(bufnr, match)
   local state = tracked[bufnr]
   if not state then
     return
   end
   local filetype = vim.bo[bufnr].filetype
-  if state.filetype ~= filetype then
+  if state.filetype ~= filetype or (match and match ~= filetype and match ~= state.match) then
     state.filetype = filetype
     state.filetype_revision = state.filetype_revision + 1
+  end
+  if match then
+    state.match = match
   end
   return state.filetype_revision
 end
 
 function M.capture(bufnr)
   local same_text = M.capture_text(bufnr)
-  local filetype_revision = M.filetype_revision(bufnr)
+  local match
+  if vim.fn.did_filetype() == 1 and tonumber(vim.fn.expand('<abuf>')) == bufnr then
+    match = vim.fn.expand('<amatch>')
+  end
+  local filetype_revision = M.filetype_revision(bufnr, match)
   return function()
     return same_text() and M.filetype_revision(bufnr) == filetype_revision
   end
