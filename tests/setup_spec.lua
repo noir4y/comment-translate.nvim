@@ -1214,6 +1214,97 @@ describe('translation work across setup', function()
     end)
   end
 
+  it('keeps a pending hover when a save sets the same filetype and refreshes comments', function()
+    vim.api.nvim_create_autocmd('BufWritePost', {
+      buffer = bufnr,
+      once = true,
+      callback = function()
+        vim.bo[bufnr].filetype = 'lua'
+      end,
+    })
+    plugin.setup({ cache = { enabled = false }, immersive = { enabled = true } })
+    expect_request(1, '日本語')
+    vim.cmd.CommentTranslateHover()
+    expect_request(2, '日本語')
+    vim.api.nvim_exec_autocmds('BufWritePost', { buffer = bufnr })
+    expect_request(3, '日本語')
+    finish(2, 'manual')
+    assert.is_not_nil(hover.winid())
+    finish(3)
+    expect_request(4, 'second')
+    finish(4)
+    assert.equals(2, marks(bufnr))
+  end)
+
+  for _, event in ipairs({ 'BufLeave', 'BufUnload', 'BufWipeout' }) do
+    it('discards a popup translation if ' .. event .. ' changes its filetype', function()
+      plugin.setup({ cache = { enabled = false } })
+      hover.show('```lua\n-- 日本語\n```')
+      local popup = hover.bufnr()
+      vim.api.nvim_set_current_win(hover.winid())
+      vim.api.nvim_win_set_cursor(0, { 2, 3 })
+      vim.cmd.CommentTranslateHover()
+      expect_request(1, '日本語')
+      local changed = false
+      on_return(event, popup, function()
+        vim.bo[popup].filetype = 'c'
+        changed = true
+      end)
+      finish(1, 'nested')
+      assert.is_true(changed)
+      assert.is_false(vim.api.nvim_buf_is_loaded(popup))
+      assert.is_nil(hover.winid())
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+    end)
+  end
+
+  it('checks the original popup if its buffer survives in a split', function()
+    plugin.setup({ cache = { enabled = false } })
+    hover.show('```lua\n-- 日本語\n```')
+    other = hover.bufnr()
+    vim.api.nvim_set_current_win(hover.winid())
+    vim.cmd.vsplit()
+    local split = vim.api.nvim_get_current_win()
+    vim.api.nvim_set_current_win(hover.winid())
+    vim.api.nvim_win_set_cursor(0, { 2, 3 })
+    vim.cmd.CommentTranslateHover()
+    expect_request(1, '日本語')
+    vim.api.nvim_create_autocmd('WinNew', {
+      once = true,
+      callback = function()
+        vim.bo[other].filetype = 'c'
+      end,
+    })
+    finish(1, 'nested')
+    assert.equals('c', vim.bo[other].filetype)
+    assert.equals(other, vim.api.nvim_win_get_buf(split))
+    local displayed = hover.winid()
+    vim.api.nvim_win_close(split, false)
+    assert.is_nil(displayed)
+    assert.equals(1, #attempts)
+    assert.equals(1, #jobs)
+  end)
+
+  it('keeps a popup translation when WinNew changes the returning document filetype', function()
+    plugin.setup({ cache = { enabled = false } })
+    hover.show('```lua\n-- 日本語\n```')
+    vim.api.nvim_set_current_win(hover.winid())
+    vim.api.nvim_win_set_cursor(0, { 2, 3 })
+    vim.cmd.CommentTranslateHover()
+    expect_request(1, '日本語')
+    vim.api.nvim_create_autocmd('WinNew', {
+      once = true,
+      callback = function()
+        vim.bo[bufnr].filetype = 'c'
+      end,
+    })
+    finish(1, 'nested')
+    assert.equals('c', vim.bo[bufnr].filetype)
+    assert.is_not_nil(hover.winid())
+    assert.is_true(vim.api.nvim_buf_get_lines(hover.bufnr(), 0, 1, false)[1] == 'nested')
+  end)
+
   it('allows automatic hover at the same position after changing languages', function()
     plugin.setup({ target_language = 'ja', hover = { delay = 1 }, cache = { enabled = false } })
     vim.cmd.CommentTranslateHover()

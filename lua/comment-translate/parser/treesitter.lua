@@ -262,10 +262,13 @@ local function recover_python3(bufnr, parser, trees)
   return finish(shadow)
 end
 
-local function get_parser(bufnr)
-  local ok, parser = pcall(vim.treesitter.get_parser, bufnr)
-  if not ok or not parser then
-    return nil
+local function get_parser(bufnr, parser)
+  if not parser then
+    local ok
+    ok, parser = pcall(vim.treesitter.get_parser, bufnr)
+    if not ok or not parser then
+      return nil
+    end
   end
   -- Parse all injection ranges on first use, including on Neovim 0.10.
   local lang = parser.lang and parser:lang()
@@ -1305,12 +1308,13 @@ end
 ---@param bufnr number
 ---@param row number
 ---@param col number
----@return string?, string?, boolean handled, table? fallback_range
-function M.get_text_at_position(bufnr, row, col)
+---@param active? vim.treesitter.LanguageTree
+---@return string?, string?, boolean handled, table? fallback_range, string? category
+function M.get_text_at_position(bufnr, row, col, active)
   if not config.config.targets.comment and not config.config.targets.string then
     return nil, nil, true
   end
-  local parser, blocked, comments_only = get_parser(bufnr)
+  local parser, blocked, comments_only = get_parser(bufnr, active)
   if blocked == true or (blocked and row >= blocked) then
     return nil, nil, true
   end
@@ -1474,7 +1478,9 @@ function M.get_text_at_position(bufnr, row, col)
       end
       return get_target_text(target, bufnr, language_tree ~= parser),
         language_tree == parser and node:type() or category,
-        true
+        true,
+        nil,
+        category
     end
     if blocked then
       -- A known compatibility boundary permits host targets only, never
@@ -1537,12 +1543,13 @@ function M.get_text_at_position(bufnr, row, col)
 end
 
 ---@param bufnr number
+---@param active? vim.treesitter.LanguageTree
 ---@return table<number, string>, boolean handled, table fallback_ranges, table? php_comments
-function M.get_all_comments(bufnr)
+function M.get_all_comments(bufnr, active)
   if not config.config.targets.comment then
     return {}, true, {}
   end
-  local parser, blocked, comments_only = get_parser(bufnr)
+  local parser, blocked, comments_only = get_parser(bufnr, active)
   if blocked == true then
     return {}, true, {}
   end

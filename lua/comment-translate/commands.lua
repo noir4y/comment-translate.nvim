@@ -123,6 +123,9 @@ end
 
 function M.hover_translate()
   local is_current = ui.hover.begin_manual_request()
+  if autocmds.defer_untyped(vim.api.nvim_get_current_buf(), is_current, M.hover_translate) then
+    return
+  end
   local text, _ = parser.get_text_at_cursor()
   if config.translation_error() or not is_current() then
     return
@@ -142,7 +145,7 @@ function M.hover_translate()
     else
       vim.notify('Translation failed', vim.log.levels.ERROR)
     end
-  end)
+  end, nil, is_current)
 end
 
 function M.toggle_auto_hover()
@@ -332,6 +335,9 @@ function M.update_immersive(bufnr)
   end
 
   local is_current = capture_batch(bufnr, state)
+  if autocmds.defer_untyped(bufnr, is_current, M.update_immersive) then
+    return
+  end
   ui.virtual_text.clear_buf(bufnr)
 
   local comments = parser.get_all_comments(bufnr)
@@ -380,7 +386,7 @@ function M.update_immersive(bufnr)
       if index <= total then
         process_next()
       end
-    end)
+    end, nil, is_current)
   end
 
   if config.is_configuring() then

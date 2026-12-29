@@ -1,4 +1,5 @@
 local M = {}
+local buffer_revision = require('comment-translate.buffer_revision')
 local php = require('comment-translate.parser.php')
 local treesitter = require('comment-translate.parser.treesitter')
 local regex = require('comment-translate.parser.regex')
@@ -66,31 +67,7 @@ local function normalize_text(text, node_type, bufnr)
   return utils.trim(text)
 end
 
----@param bufnr? number
----@return string?, string?
-function M.get_text_at_cursor(bufnr)
-  bufnr = bufnr or vim.api.nvim_get_current_buf()
-  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
-  row = row - 1
-
-  local text, node_type, handled, fallback_range = treesitter.get_text_at_position(bufnr, row, col)
-  if text then
-    if node_type == 'bounded_string' then
-      return text, 'string'
-    end
-    if node_type == 'bounded_comment' then
-      return text, 'comment'
-    end
-    local cleaned = normalize_text(text, node_type, bufnr)
-    if utils.is_empty(cleaned) then
-      return nil, node_type
-    end
-    return cleaned, node_type
-  end
-  if handled then
-    return nil, node_type
-  end
-
+local function fallback_at_cursor(bufnr, row, col, fallback_range)
   if not fallback_range and php.language(vim.bo[bufnr].filetype) then
     return php.at_position(bufnr, row, col)
   end
@@ -116,11 +93,49 @@ function M.get_text_at_cursor(bufnr)
 end
 
 ---@param bufnr? number
+---@return string?, string?
+function M.get_text_at_cursor(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  row = row - 1
+
+  local active, confirm = buffer_revision.parser_context(bufnr)
+  local text, node_type, handled, fallback_range, category =
+    treesitter.get_text_at_position(bufnr, row, col, active)
+  if not text then
+    if handled then
+      return nil, node_type
+    end
+    text, node_type = fallback_at_cursor(bufnr, row, col, fallback_range)
+    if not text or not fallback_range then
+      return text, node_type
+    end
+  elseif node_type == 'bounded_string' then
+    node_type = 'string'
+  elseif node_type == 'bounded_comment' then
+    node_type = 'comment'
+  else
+    text = normalize_text(text, node_type, bufnr)
+    if utils.is_empty(text) then
+      return nil, node_type
+    end
+  end
+  if confirm then
+    local fallback, kind = fallback_at_cursor(bufnr, row, col)
+    if text ~= fallback or (category or node_type) ~= kind then
+      return nil, node_type
+    end
+  end
+  return text, node_type
+end
+
+---@param bufnr? number
 ---@return table<number, string>
 function M.get_all_comments(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
 
-  local comments, handled, fallback_ranges, bounded = treesitter.get_all_comments(bufnr)
+  local active, confirm = buffer_revision.parser_context(bufnr)
+  local comments, handled, fallback_ranges, bounded = treesitter.get_all_comments(bufnr, active)
   if not handled then
     if php.language(vim.bo[bufnr].filetype) then
       return php.comments(bufnr)
@@ -136,10 +151,14 @@ function M.get_all_comments(bufnr)
     end
   end
 
+  local fallback = handled and confirm and regex.get_all_comments(bufnr)
   local cleaned = {}
   for line, text in pairs(comments) do
     local normalized = bounded and bounded[line] and text or clean_comment_text(text, bufnr)
-    if not utils.is_empty(normalized) then
+    if
+      not utils.is_empty(normalized)
+      and (not fallback or clean_comment_text(fallback[line], bufnr) == normalized)
+    then
       cleaned[line] = normalized
     end
   end

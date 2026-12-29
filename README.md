@@ -101,7 +101,8 @@ disable a mapping, see `:help comment-translate-keymaps`.
 
 - Hover uses `targets.comment` and `targets.string`. Both default to `true`.
   Automatic hover can send text after `CursorHold` or `CursorHoldI`.
-  Editing or reloading the buffer cancels a pending hover.
+  Editing the buffer, reloading it, or changing its filetype cancels a
+  pending hover.
   Scrolling with `zz` or `zt` keeps the popup beside the same text without
   requesting another translation. If folding moves the text on screen,
   automatic hover repositions the popup on the next pause. If you change
@@ -109,7 +110,9 @@ disable a mapping, see `:help comment-translate-keymaps`.
   position. Automatic hover and immersive mode skip text in an open
   translation popup, including edits. You can still translate it manually.
 - Immersive mode translates comments only. It starts in the current buffer
-  and can send comments as you enter or save other buffers.
+  and can send comments as you enter or save other buffers. Changing a
+  buffer's filetype stops its pending batch. Use `:CommentTranslateUpdate`
+  to translate comments detected under the new filetype.
 - Visual replacement sends the selection independently of the target settings.
   A block selection sends only the rectangle. If you edit the buffer before
   the result arrives, the plugin skips replacement. If an LLM reports that
@@ -118,6 +121,10 @@ disable a mapping, see `:help comment-translate-keymaps`.
 
 Tree-sitter identifies translation targets. Where the plugin falls back to
 regular expressions, it can mistake text inside a string for a comment.
+Triggering `FileType` for another language also cancels pending hover and
+immersive translations.
+If you clear the filetype, the plugin can skip targets when a retained
+parser and regular expressions disagree.
 Ambiguous or incomplete embedded code can also prevent translation.
 See `:help comment-translate-parsing` for language-specific limits and
 `:help comment-translate-selection` for block replacement behavior.
@@ -228,7 +235,7 @@ difference from a historical fixture can give a local exit code of 1 without
 failing CI. A continuing failure worsens if it gains a failure reason, makes
 extra attempts or requests, or changes one incorrect body to another.
 
-CI also checks the [current PHP hover rules](doc/comment-translate.txt#L376-L388).
+CI also checks the [current PHP hover rules](doc/comment-translate.txt#L401-L412).
 Any attempt or fake HTTP request for an excluded HTML attribute fails the
 job, even if it satisfies a historical expectation. Review each increase
 in fake HTTP requests, including a verified comment after a button.

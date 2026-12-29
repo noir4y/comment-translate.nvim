@@ -199,8 +199,8 @@ USAGE                                                *comment-translate-usage*
 
 Hover translation ~
 Automatic hover can send the detected text after CursorHold or CursorHoldI.
-It checks the original window, buffer, cursor position, and text before
-sending a request and again before displaying the result.
+It checks the original window, buffer, cursor position, text, and filetype
+before sending a request and again before displaying the result.
 While the popup is open, pausing on the same text at the same position
 updates the popup's placement without sending another request, even
 during a manual refresh. This also works when folding lines above the
@@ -211,8 +211,8 @@ Turning off automatic hover cancels pending timers and suppresses late
 results. Requests already sent can finish.
 
 Manual hover requires the original window, buffer, and cursor position.
-An edit, reload, or newer manual attempt invalidates the pending result.
-Saving without changing the text preserves it.
+An edit, reload, filetype change, or newer manual attempt cancels the
+pending result. Saving without changing the text or filetype preserves it.
 
 When you scroll with the cursor on the same character, the open popup
 follows it without requesting another translation or taking focus. It
@@ -229,11 +229,22 @@ Immersive mode displays translations beside detected comments as virtual
 text. Enabling it starts with the current buffer and applies to buffers you
 enter. Disabling it clears inline translations in all buffers.
 
-Editing or reloading a buffer stops the pending batch. Editing alone starts
-no requests. Existing translations remain until you refresh or disable the
-mode. A normal save, buffer entry, or |:CommentTranslateUpdate| refreshes the
-buffer. A `:noautocmd write` that leaves the text unchanged preserves the
-pending batch.
+An edit, reload, or filetype change stops the pending batch. An edit or a
+filetype change alone sends no requests. Existing translations remain until
+you refresh or disable the mode. A normal save, buffer entry, or
+|:CommentTranslateUpdate| refreshes comments using the current filetype.
+`:noautocmd write` preserves the batch if the text and filetype stay the same.
+
+Hover and immersive mode check the filetype on |FileType| and when they
+resume work. A |FileType| event for a different language cancels pending
+work even if another handler has restored the original option. Manually
+triggering such an event with |:doautocmd| has the same effect. If you
+suppress the event and restore the original filetype before the next
+check, the plugin cannot detect the change.
+
+If a |FileType| handler clears the filetype, the plugin may defer target
+selection until the nested handlers finish. Moving the cursor during
+that wait cancels a pending hover.
 
 SELECTION REPLACEMENT                            *comment-translate-selection*
 
@@ -317,6 +328,16 @@ A successful parse decides which targets qualify. Disabled targets and an
 empty set of comments stay excluded. When parsing fails or a parser is
 missing, the plugin generally uses regular expressions with the same target
 settings. The language-specific limits below still apply.
+
+When the plugin detects that you cleared 'filetype', Neovim may still
+have the old parser. Hover and immersive mode then require the parser and
+regular expressions to agree on the text. To select a parser explicitly
+after that check, call |vim.treesitter.stop()| and |vim.treesitter.start()|.
+Calling start alone can reuse the old highlighter.
+
+If a |FileType| handler restarts the parser before the plugin observes
+the cleared filetype, the plugin can mistake it for the retained parser.
+To avoid this, restart the parser after the handlers finish.
 
 Regular expressions can mistake delimiters inside strings for comments.
 Unparsed Markdown prose and table cells can match quoted text or comment

@@ -10,12 +10,12 @@ local hover_source
 
 local manual_generation = 0
 
-local function capture_source()
+local function capture_source(allow_unload)
   local bufnr = vim.api.nvim_get_current_buf()
   return {
     winid = vim.api.nvim_get_current_win(),
     bufnr = bufnr,
-    same_revision = buffer_revision.capture(bufnr),
+    same_revision = buffer_revision.capture(bufnr, allow_unload),
     cursor = vim.api.nvim_win_get_cursor(0),
   }
 end
@@ -169,8 +169,9 @@ function M.show(text, opts)
   opts = opts or {}
 
   local generation = manual_generation
-  local source = capture_source()
-  local from_popup = M.is_hover_window(source.winid)
+  local from_popup = M.is_hover_window(vim.api.nvim_get_current_win())
+  local request = capture_source(from_popup)
+  local source = request
   M.close()
 
   if not text or text == '' or generation ~= manual_generation then
@@ -205,7 +206,9 @@ function M.show(text, opts)
   source.width = width + 2
   source.height = #lines
   source.border = opts.border or 'rounded'
-  hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_options(source))
+  if request.same_revision() then
+    hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_options(source))
+  end
 
   local results = { winid = hover_winid, [content_hash(lines)] = true }
   if vim.api.nvim_buf_get_changedtick(hover_bufnr) ~= original_tick then
@@ -213,6 +216,14 @@ function M.show(text, opts)
     results[content_hash(formatted)] = true
   end
   vim.b[hover_bufnr].comment_translate_results = results
+
+  if not request.same_revision() then
+    if hover_source == source then
+      M.close()
+    end
+    return
+  end
+  source.same_revision = buffer_revision.capture_text(source.bufnr)
 
   vim.wo[hover_winid].wrap = true
   vim.wo[hover_winid].number = false

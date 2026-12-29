@@ -25,6 +25,20 @@ function M.after_autocmds(callback)
   vim.schedule(run)
 end
 
+-- A nested FileType handler can request a refresh before the outer event
+-- identifies which language was cleared. Wait before extracting any targets.
+function M.defer_untyped(bufnr, is_current, resume)
+  if vim.bo[bufnr].filetype ~= '' or vim.fn.state('x') == '' or vim.fn.did_filetype() == 0 then
+    return false
+  end
+  M.after_autocmds(function()
+    if is_current() then
+      resume(bufnr)
+    end
+  end)
+  return true
+end
+
 ---@param bufnr number
 local function cleanup_timer(bufnr)
   if hover_timers[bufnr] then
@@ -83,6 +97,19 @@ function M.setup_hover(config, parser, translate, ui)
     callback = ui.hover.reposition,
   })
 
+  -- An earlier FileType handler can request a translation before ours runs.
+  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].filetype ~= '' then
+      buffer_revision.filetype_revision(bufnr)
+    end
+  end
+  vim.api.nvim_create_autocmd('FileType', {
+    group = hover_group,
+    callback = function(args)
+      buffer_revision.filetype_revision(args.buf, args.match)
+    end,
+  })
+
   local settings = config.config
   if not settings.hover.enabled then
     return
@@ -137,11 +164,14 @@ function M.setup_hover(config, parser, translate, ui)
             if not request_current then
               return
             end
+            local function still_current()
+              return is_current() and request_current()
+            end
             translate.translate(text, nil, nil, function(result)
-              if result and is_current() and request_current() then
+              if result and still_current() then
                 ui.hover.show(result, { source_text = text })
               end
-            end)
+            end, nil, still_current)
           end)
           if not ok then
             vim.notify('comment-translate: hover error', vim.log.levels.DEBUG)
@@ -300,6 +330,7 @@ function M.setup_immersive(commands, ui, enabled)
       -- Renaming a buffer also emits BufWipeout, including on its first save.
       vim.schedule(function()
         if not vim.api.nvim_buf_is_valid(bufnr) then
+          buffer_revision.forget(bufnr)
           ui.virtual_text.clear_buf(bufnr)
           commands.cleanup_buffer(bufnr)
         end
@@ -322,6 +353,9 @@ function M.show_hover_on_demand()
   end
 
   local is_current = refs.ui.hover.begin_manual_request()
+  if M.defer_untyped(vim.api.nvim_get_current_buf(), is_current, M.show_hover_on_demand) then
+    return
+  end
   local text, _ = refs.parser.get_text_at_cursor()
   if refs.config.translation_error() or not is_current() then
     return
@@ -340,7 +374,7 @@ function M.show_hover_on_demand()
     else
       vim.notify('Translation failed', vim.log.levels.ERROR)
     end
-  end)
+  end, nil, is_current)
 end
 
 return M

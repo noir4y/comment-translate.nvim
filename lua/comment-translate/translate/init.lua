@@ -24,7 +24,8 @@ end
 ---@param source_lang? string Source language code
 ---@param callback fun(result: string?) Callback with translated text or nil on error
 ---@param service_name? string Override translation service
-function M.translate(text, target_lang, source_lang, callback, service_name)
+---@param can_send? fun(): boolean
+function M.translate(text, target_lang, source_lang, callback, service_name, can_send)
   if not callback then
     vim.notify('comment-translate: callback is required for translate()', vim.log.levels.ERROR)
     return
@@ -48,7 +49,7 @@ function M.translate(text, target_lang, source_lang, callback, service_name)
     return
   end
 
-  service.translate(text, target_lang, source_lang, callback)
+  service.translate(text, target_lang, source_lang, callback, can_send)
 end
 
 ---@return string[]
