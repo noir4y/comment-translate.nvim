@@ -42,21 +42,30 @@ end
 function M.filetype_revision(bufnr, match)
   local filetype = vim.bo[bufnr].filetype
   local state = track(bufnr)
-  local current = state.filetype
-  if not current or current.value ~= filetype then
+  local previous = state.filetype
+  if not previous or previous.value ~= filetype then
     state.filetype = { value = filetype, redirects = 0 }
-    if filetype == '' and current then
-      -- Neovim may retain this highlighter even after clearing 'filetype'.
-      state.filetype.cleared = setmetatable(
+  elseif match and match ~= filetype then
+    -- An earlier handler may already have restored the original option.
+    previous.redirects = previous.redirects + 1
+  end
+  local current = state.filetype
+  if filetype == '' and not current.cleared then
+    -- A handler can clear the first filetype before we see it. In that case
+    -- the empty FileType event arrives before the outer language's event.
+    if (previous and previous.value ~= '') or (current.empty_event and match and match ~= '') then
+      current.cleared = setmetatable(
         { highlighter = vim.treesitter.highlighter.active[bufnr] },
         { __mode = 'v' }
       )
+    elseif match == '' and not current.empty_event then
+      current.empty_event = true
+      require('comment-translate.autocmds').after_autocmds(function()
+        current.empty_event = nil
+      end)
     end
-  elseif match and match ~= filetype then
-    -- An earlier handler may already have restored the original option.
-    current.redirects = current.redirects + 1
   end
-  return state.filetype
+  return current
 end
 
 ---@return vim.treesitter.LanguageTree? selected
