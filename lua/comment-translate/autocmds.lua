@@ -25,6 +25,20 @@ function M.after_autocmds(callback)
   vim.schedule(run)
 end
 
+-- A nested FileType handler can request a refresh before the outer event
+-- identifies which language was cleared. Wait before extracting any targets.
+function M.defer_untyped(bufnr, is_current, resume)
+  if vim.bo[bufnr].filetype ~= '' or vim.fn.state('x') == '' or vim.fn.did_filetype() == 0 then
+    return false
+  end
+  M.after_autocmds(function()
+    if is_current() then
+      resume(bufnr)
+    end
+  end)
+  return true
+end
+
 ---@param bufnr number
 local function cleanup_timer(bufnr)
   if hover_timers[bufnr] then
@@ -102,7 +116,7 @@ function M.setup_hover(config, parser, translate, ui)
     group = hover_group,
     pattern = 'filetype',
     callback = function()
-      if vim.v.option_old == '' and vim.v.option_new == '' then
+      if vim.v.option_old == '' and vim.v.option_new == '' and vim.fn.did_filetype() == 0 then
         buffer_revision.finish_empty_event(vim.api.nvim_get_current_buf())
       end
     end,
@@ -351,6 +365,9 @@ function M.show_hover_on_demand()
   end
 
   local is_current = refs.ui.hover.begin_manual_request()
+  if M.defer_untyped(vim.api.nvim_get_current_buf(), is_current, M.show_hover_on_demand) then
+    return
+  end
   local text, _ = refs.parser.get_text_at_cursor()
   if refs.config.translation_error() or not is_current() then
     return

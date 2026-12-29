@@ -61,7 +61,7 @@ function M.filetype_revision(bufnr, match)
     previous.redirects = previous.redirects + 1
   end
   local current = state.filetype
-  if filetype ~= '' or current.cleared then
+  if filetype ~= '' then
     return current
   end
 
@@ -74,8 +74,9 @@ function M.filetype_revision(bufnr, match)
     require('comment-translate.autocmds').after_autocmds(function()
       current.empty_event = nil
     end)
-  elseif match and match ~= '' then
+  elseif match and match ~= '' and current.empty_event then
     current.cleared = current.empty_event
+    current.empty_event = nil
   end
   return current
 end
@@ -83,11 +84,7 @@ end
 ---@return vim.treesitter.LanguageTree? selected
 ---@return boolean confirm_with_fallback
 function M.parser_context(bufnr)
-  local revision = M.filetype_revision(bufnr)
-  local cleared = revision.cleared
-  if revision.empty_event and vim.fn.state('x') ~= '' then
-    cleared = revision.empty_event
-  end
+  local cleared = M.filetype_revision(bufnr).cleared
   if not cleared then
     return nil, false
   end
