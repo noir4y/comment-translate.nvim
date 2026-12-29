@@ -335,9 +335,9 @@ regular expressions to agree on the text. To select a parser explicitly
 after that check, call |vim.treesitter.stop()| and |vim.treesitter.start()|.
 Calling start alone can reuse the old highlighter.
 
-On Neovim 0.10 and 0.11 with filetype plugins off, assigning an empty
-filetype and immediately triggering |FileType| for a different language
-can look like a reset during startup, before |OptionSet| events begin.
+If a |FileType| handler restarts the parser before the plugin observes
+the cleared filetype, the plugin can mistake it for the retained parser.
+To avoid this, restart the parser after the handlers finish.
 
 Regular expressions can mistake delimiters inside strings for comments.
 Unparsed Markdown prose and table cells can match quoted text or comment

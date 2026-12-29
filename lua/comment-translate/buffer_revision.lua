@@ -43,11 +43,24 @@ local function capture_highlighter(bufnr)
   return setmetatable({ highlighter = vim.treesitter.highlighter.active[bufnr] }, { __mode = 'v' })
 end
 
-function M.finish_empty_event(bufnr)
-  local state = tracked[bufnr]
-  if state and state.filetype then
-    state.filetype.empty_event = nil
+-- An earlier FileType handler can clear a language before we see it.
+-- Distinguish a nested clear from a separate assignment of the empty value.
+local function nested_filetype()
+  if vim.fn.exists('*getstacktrace') == 1 then
+    local found = false
+    for _, frame in ipairs(vim.fn.getstacktrace()) do
+      if frame.event and frame.event:match('^FileType ') then
+        if found then
+          return true
+        end
+        found = true
+      end
+    end
+    return false
   end
+  -- Neovim 0.10 only exposes the formatted call stack.
+  local _, depth = ('..' .. vim.fn.expand('<stack>')):gsub('%.%.FileType ', '')
+  return depth > 1
 end
 
 function M.filetype_revision(bufnr, match)
@@ -68,27 +81,14 @@ function M.filetype_revision(bufnr, match)
   if previous and previous.value ~= '' then
     current.cleared = capture_highlighter(bufnr)
   end
-
-  -- A nested clear can be observed by a request before our FileType
-  -- handler. Pair that observation with the next empty event only.
-  local pending = current.empty_event
   if match and match ~= '' then
-    current.cleared = pending and pending.snapshot or current.cleared
+    current.cleared = current.empty_event or current.cleared
     current.empty_event = nil
-  elseif vim.fn.did_filetype() == 1 and (match == '' or vim.fn.state('x') ~= '') then
-    if not pending then
-      pending = {}
-      current.empty_event = pending
-      require('comment-translate.autocmds').after_autocmds(function()
-        current.empty_event = nil
-      end)
-    end
-    if match == '' then
-      pending.snapshot = pending.before or capture_highlighter(bufnr)
-      pending.before = nil
-    elseif not pending.before and vim.fn.expand('<amatch>') == '' then
-      pending.before = capture_highlighter(bufnr)
-    end
+  elseif not current.empty_event and vim.fn.did_filetype() == 1 and nested_filetype() then
+    current.empty_event = capture_highlighter(bufnr)
+    require('comment-translate.autocmds').after_autocmds(function()
+      current.empty_event = nil
+    end)
   end
   return current
 end
