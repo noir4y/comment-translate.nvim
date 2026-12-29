@@ -951,12 +951,12 @@ describe('public translation workflows', function()
     end)
   end
 
-  for _, variant in ipairs({ 'inside', 'replay', 'other' }) do
+  for _, variant in ipairs({ 'inside', 'replay', 'other', 'other with replay' }) do
     it('keeps nested clears scoped to their source ' .. variant, function()
       untyped_buffer()
       local other, replaying
       local inside = variant == 'inside'
-      if variant == 'other' then
+      if variant == 'other' or variant == 'other with replay' then
         other = api.nvim_create_buf(false, true)
         api.nvim_create_autocmd('FileType', {
           buffer = other,
@@ -978,6 +978,9 @@ describe('public translation workflows', function()
           assert(vim.treesitter.get_parser(buf, 'c'))
           if other then
             vim.bo[other].filetype = 'text'
+            if variant == 'other with replay' then
+              vim.cmd('doautocmd FileType text')
+            end
           else
             vim.bo[buf].filetype = ''
           end
