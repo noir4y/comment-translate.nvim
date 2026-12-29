@@ -432,7 +432,6 @@ function M.setup()
 
   vim.api.nvim_create_user_command('CommentTranslateReplace', M.replace_selection, {
     desc = 'Replace selected text with translation',
-    range = true,
     force = true,
   })
 

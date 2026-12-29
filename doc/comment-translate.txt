@@ -165,7 +165,8 @@ COMMANDS                                          *comment-translate-commands*
     is on.
 
 *:CommentTranslateReplace*
-    Replace a Visual selection with its translation.
+    Replace the last Visual selection with its translation.
+    A line range raises |E481| before translation starts.
     See |comment-translate-selection|.
 
 *:CommentTranslateSetup*
@@ -236,8 +237,11 @@ pending batch.
 
 SELECTION REPLACEMENT                            *comment-translate-selection*
 
-Select text and press <leader>tr or run |:CommentTranslateReplace|. The
-mapping captures the selection when it runs. Later motions in a macro do
+Select text and press <leader>tr. To run |:CommentTranslateReplace| from
+Visual mode, press : then CTRL-U to clear the automatic '<,'> range
+before typing the command name.
+
+The mapping captures the selection when it runs. Later motions in a macro do
 not change the submitted range. The plugin skips replacement if the buffer
 changes or becomes unmodifiable before the translation returns.
 
