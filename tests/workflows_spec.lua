@@ -750,6 +750,7 @@ describe('public translation workflows', function()
     'User',
     'replay',
     'nested replay',
+    'late hover',
   }) do
     it('keeps a parser restarted inside the clear handler after ' .. initial, function()
       if initial ~= 'typed' then
@@ -761,6 +762,15 @@ describe('public translation workflows', function()
           once = true,
           callback = function()
             vim.cmd.CommentTranslateHover()
+          end,
+        })
+      elseif initial == 'late hover' then
+        api.nvim_create_autocmd('FileType', {
+          pattern = 'text',
+          once = true,
+          nested = true,
+          callback = function()
+            vim.bo[buf].filetype = 'c'
           end,
         })
       end
@@ -815,6 +825,15 @@ describe('public translation workflows', function()
           end,
         })
         api.nvim_exec_autocmds('BufEnter', { buffer = buf })
+      elseif initial == 'late hover' then
+        api.nvim_create_autocmd('FileType', {
+          pattern = 'c',
+          once = true,
+          callback = function()
+            vim.cmd.CommentTranslateHover()
+          end,
+        })
+        vim.bo[buf].filetype = 'text'
       else
         vim.bo[buf].filetype = 'c'
       end
