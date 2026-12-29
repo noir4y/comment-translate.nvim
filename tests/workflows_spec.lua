@@ -222,6 +222,9 @@ describe('public translation workflows', function()
     dispatch()
     flush()
     popup(nil)
+    vim.cmd.CommentTranslateHover()
+    finish('current', 'new')
+    popup('new')
   end)
 
   for _, entry in ipairs({ 'CursorHold', '<Leader>th', '<Leader>tc', '<Leader>tt' }) do
@@ -311,20 +314,34 @@ describe('public translation workflows', function()
     inline({})
   end)
 
-  it('stops a batch even if an earlier FileType handler restores the filetype', function()
-    api.nvim_create_autocmd('FileType', {
-      pattern = 'c',
-      once = true,
-      callback = function()
-        vim.bo[buf].filetype = 'python'
-      end,
-    })
-    python_comments()
-    keys('<Leader>tt')
-    vim.bo[buf].filetype = 'c'
-    finish('define FIRST 1 // current', 'late')
-    inline({})
-  end)
+  for _, timing in ipairs({ 'during', 'after' }) do
+    it(
+      'drops a reply ' .. timing .. ' an earlier FileType handler that restores the filetype',
+      function()
+        api.nvim_create_autocmd('FileType', {
+          pattern = 'c',
+          once = true,
+          callback = function()
+            vim.bo[buf].filetype = 'python'
+            if timing == 'during' then
+              finish('define FIRST 1 // current', 'late')
+            end
+          end,
+        })
+        python_comments()
+        keys('<Leader>tt')
+        vim.bo[buf].filetype = 'c'
+        if timing == 'after' then
+          finish('define FIRST 1 // current', 'late')
+        else
+          vim.wait(50, function()
+            return #jobs > 0
+          end, 1)
+        end
+        inline({})
+      end
+    )
+  end
 
   it('keeps a fresh hover started by the handler that restored the filetype', function()
     api.nvim_create_autocmd('FileType', {
@@ -332,6 +349,47 @@ describe('public translation workflows', function()
       once = true,
       callback = function()
         vim.bo[buf].filetype = 'python'
+        vim.cmd.CommentTranslateHover()
+      end,
+    })
+    python_comments()
+    vim.bo[buf].filetype = 'c'
+    finish('define FIRST 1 // current', 'new')
+    popup('new')
+  end)
+
+  it('cancels each batch across repeated filetype redirects', function()
+    local id = api.nvim_create_autocmd('FileType', {
+      pattern = 'c',
+      callback = function()
+        vim.cmd('noautocmd setlocal filetype=python')
+        vim.bo[buf].commentstring = ''
+      end,
+    })
+    python_comments()
+    keys('<Leader>tt')
+    vim.bo[buf].filetype = 'c'
+    finish('define FIRST 1 // current', 'late')
+    inline({})
+    vim.cmd.CommentTranslateUpdate()
+    vim.bo[buf].filetype = 'c'
+    api.nvim_del_autocmd(id)
+    finish('define FIRST 1 // current', 'late')
+    inline({})
+  end)
+
+  it('keeps a fresh hover started inside a nested FileType event', function()
+    api.nvim_create_autocmd('FileType', {
+      pattern = 'c',
+      once = true,
+      callback = function()
+        vim.bo[buf].filetype = 'ruby'
+      end,
+    })
+    api.nvim_create_autocmd('FileType', {
+      pattern = 'ruby',
+      once = true,
+      callback = function()
         vim.cmd.CommentTranslateHover()
       end,
     })
@@ -357,9 +415,14 @@ describe('public translation workflows', function()
     inline({ { 1, ' → new' } })
   end)
 
-  it('uses an explicitly attached parser on a buffer without a filetype', function()
+  it('keeps an explicit parser on a buffer that never had a filetype', function()
     configure()
-    vim.bo[buf].filetype = ''
+    local old = buf
+    buf = api.nvim_create_buf(false, true)
+    api.nvim_set_current_buf(buf)
+    api.nvim_buf_delete(old, { force = true })
+    assert.equals('', vim.bo[buf].filetype)
+    vim.bo[buf].commentstring = '-- %s'
     api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first' })
     api.nvim_win_set_cursor(0, { 1, 7 })
     assert(vim.treesitter.get_parser(buf, 'lua'))
@@ -367,6 +430,45 @@ describe('public translation workflows', function()
     finish('first', 'new')
     popup('new')
   end)
+
+  it('uses a parser started explicitly after clearing the filetype', function()
+    configure()
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first' })
+    api.nvim_win_set_cursor(0, { 1, 7 })
+    vim.cmd.CommentTranslateHover()
+    vim.bo[buf].filetype = ''
+    vim.treesitter.start(buf, 'lua')
+    finish('first', 'late')
+    popup(nil)
+    vim.cmd.CommentTranslateHover()
+    finish('first', 'new')
+    popup('new')
+  end)
+
+  for _, restart in ipairs({ false, true }) do
+    it(
+      'keeps disabled strings private after clearing the filetype, restart=' .. tostring(restart),
+      function()
+        configure({ targets = { string = false } })
+        api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', 'value = [[', '-- hidden', ']]' })
+        api.nvim_win_set_cursor(0, { 1, 3 })
+        vim.cmd.CommentTranslateHover()
+        vim.bo[buf].filetype = ''
+        assert(vim.treesitter.get_parser(buf, 'lua'))
+        if restart then
+          vim.treesitter.start(buf, 'lua')
+        end
+        finish('first', 'late')
+        popup(nil)
+        api.nvim_win_set_cursor(0, { 3, 4 })
+        vim.cmd.CommentTranslateHover()
+        popup(nil)
+        keys('<Leader>tt')
+        finish('first', 'new')
+        inline({ { 0, ' → new' } })
+      end
+    )
+  end
 
   it('keeps a pending batch when the filetype is set to the same value', function()
     configure()
