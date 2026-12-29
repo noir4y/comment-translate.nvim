@@ -1214,6 +1214,25 @@ describe('translation work across setup', function()
     end)
   end
 
+  it('keeps a popup translation when WinNew changes the returning document filetype', function()
+    plugin.setup({ cache = { enabled = false } })
+    hover.show('```lua\n-- 日本語\n```')
+    vim.api.nvim_set_current_win(hover.winid())
+    vim.api.nvim_win_set_cursor(0, { 2, 3 })
+    vim.cmd.CommentTranslateHover()
+    expect_request(1, '日本語')
+    vim.api.nvim_create_autocmd('WinNew', {
+      once = true,
+      callback = function()
+        vim.bo[bufnr].filetype = 'c'
+      end,
+    })
+    finish(1, 'nested')
+    assert.equals('c', vim.bo[bufnr].filetype)
+    assert.is_not_nil(hover.winid())
+    assert.is_true(vim.api.nvim_buf_get_lines(hover.bufnr(), 0, 1, false)[1] == 'nested')
+  end)
+
   it('allows automatic hover at the same position after changing languages', function()
     plugin.setup({ target_language = 'ja', hover = { delay = 1 }, cache = { enabled = false } })
     vim.cmd.CommentTranslateHover()
