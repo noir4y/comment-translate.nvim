@@ -322,9 +322,10 @@ empty set of comments stay excluded. When parsing fails or a parser is
 missing, the plugin generally uses regular expressions with the same target
 settings. The language-specific limits below still apply.
 
-If you clear 'filetype', the plugin ignores the parser it used for the
-previous filetype. A buffer without a filetype can still use a parser you
-attach explicitly.
+If you clear 'filetype', Neovim can retain the previous parser. The plugin
+then requires the parser and regular expressions to agree on the text.
+To select a parser explicitly, use |vim.treesitter.start()|. Looking up a
+parser with |vim.treesitter.get_parser()| alone cannot confirm that choice.
 
 Regular expressions can mistake delimiters inside strings for comments.
 Unparsed Markdown prose and table cells can match quoted text or comment

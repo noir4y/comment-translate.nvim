@@ -121,6 +121,8 @@ disable a mapping, see `:help comment-translate-keymaps`.
 
 Tree-sitter identifies translation targets. Where the plugin falls back to
 regular expressions, it can mistake text inside a string for a comment.
+If you clear the filetype, the plugin can skip targets when a retained
+parser and regular expressions disagree.
 Ambiguous or incomplete embedded code can also prevent translation.
 See `:help comment-translate-parsing` for language-specific limits and
 `:help comment-translate-selection` for block replacement behavior.
@@ -230,7 +232,7 @@ difference from a historical fixture can give a local exit code of 1 without
 failing CI. A continuing failure worsens if it gains a failure reason, makes
 extra attempts or requests, or changes one incorrect body to another.
 
-CI also checks the [current PHP hover rules](doc/comment-translate.txt#L388-L399).
+CI also checks the [current PHP hover rules](doc/comment-translate.txt#L389-L400).
 Any attempt or fake HTTP request for an excluded HTML attribute fails the
 job, even if it satisfies a historical expectation. Review each increase
 in fake HTTP requests, including a verified comment after a button.

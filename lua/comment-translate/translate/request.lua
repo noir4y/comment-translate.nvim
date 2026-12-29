@@ -40,15 +40,20 @@ function M.backend(service, prepare)
     local settings = config.config
 
     local function schedule(deliver)
-      vim.schedule(function()
-        config.after_setup(function()
-          if settings ~= config.config then
-            callback(nil)
-            return
-          end
-          deliver()
+      local function run()
+        if settings ~= config.config then
+          callback(nil)
+          return
+        end
+        deliver()
+      end
+      if can_send then
+        require('comment-translate.autocmds').after_autocmds(run)
+      else
+        vim.schedule(function()
+          config.after_setup(run)
         end)
-      end)
+      end
     end
 
     local function finish(result, err)

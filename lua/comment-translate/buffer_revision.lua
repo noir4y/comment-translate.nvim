@@ -29,32 +29,57 @@ function M.capture_text(bufnr)
   end
 end
 
--- An earlier FileType handler can restore the old value before we see the event.
 function M.filetype_revision(bufnr, match)
   local state = tracked[bufnr]
   if not state then
     return
   end
   local filetype = vim.bo[bufnr].filetype
-  if state.filetype ~= filetype or (match and match ~= filetype and match ~= state.match) then
+  if state.filetype ~= filetype or (match and match ~= filetype) then
+    state.had_filetype = state.had_filetype or filetype ~= ''
     state.filetype = filetype
     state.filetype_revision = state.filetype_revision + 1
-  end
-  if match then
-    state.match = match
   end
   return state.filetype_revision
 end
 
+function M.filetype_was_cleared(bufnr)
+  local state = tracked[bufnr]
+  return state and state.had_filetype and state.filetype == ''
+end
+
 function M.capture(bufnr)
   local same_text = M.capture_text(bufnr)
-  local match
-  if vim.fn.did_filetype() == 1 and tonumber(vim.fn.expand('<abuf>')) == bufnr then
-    match = vim.fn.expand('<amatch>')
+  local revision = M.filetype_revision(bufnr)
+  if revision and vim.fn.state('x') ~= '' and vim.fn.did_filetype() == 1 then
+    -- Neovim skips newly registered handlers for FileType events already in
+    -- progress. Watch only subsequent changes until the outer handlers finish.
+    local filetype = vim.bo[bufnr].filetype
+    local cancelled = false
+    revision = nil
+    local listener = vim.api.nvim_create_autocmd('FileType', {
+      buffer = bufnr,
+      callback = function(args)
+        if args.match ~= filetype then
+          cancelled = true
+        end
+      end,
+    })
+    require('comment-translate.autocmds').after_autocmds(function()
+      pcall(vim.api.nvim_del_autocmd, listener)
+      if same_text() then
+        revision = M.filetype_revision(bufnr)
+      end
+    end)
+    return function()
+      return same_text()
+        and not cancelled
+        and vim.bo[bufnr].filetype == filetype
+        and (not revision or revision == M.filetype_revision(bufnr))
+    end
   end
-  local filetype_revision = M.filetype_revision(bufnr, match)
   return function()
-    return same_text() and M.filetype_revision(bufnr) == filetype_revision
+    return same_text() and M.filetype_revision(bufnr) == revision
   end
 end
 

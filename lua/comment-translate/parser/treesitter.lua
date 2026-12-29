@@ -262,23 +262,14 @@ local function recover_python3(bufnr, parser, trees)
   return finish(shadow)
 end
 
-local filetype_parsers = setmetatable({}, { __mode = 'k' })
-
 local function get_parser(bufnr)
   local ok, parser = pcall(vim.treesitter.get_parser, bufnr)
   if not ok or not parser then
     return nil
   end
-  -- Neovim can return the previous parser after 'filetype' is cleared.
-  local filetype = vim.bo[bufnr].filetype
-  if filetype ~= '' then
-    filetype_parsers[parser] = true
-  elseif filetype_parsers[parser] then
-    return nil
-  end
   -- Parse all injection ranges on first use, including on Neovim 0.10.
   local lang = parser.lang and parser:lang()
-  if lang ~= 'php' and php.language(filetype) then
+  if lang ~= 'php' and php.language(vim.bo[bufnr].filetype) then
     return nil, true
   end
   local parsed, trees = pcall(parser.parse, parser, true)

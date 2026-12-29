@@ -169,7 +169,8 @@ function M.show(text, opts)
   opts = opts or {}
 
   local generation = manual_generation
-  local source = capture_source()
+  local request = capture_source()
+  local source = request
   local from_popup = M.is_hover_window(source.winid)
   M.close()
 
@@ -206,7 +207,10 @@ function M.show(text, opts)
   source.width = width + 2
   source.height = #lines
   source.border = opts.border or 'rounded'
-  if restored or source.same_revision() then
+  local function valid_request()
+    return request.same_revision() or (restored and not vim.api.nvim_buf_is_loaded(request.bufnr))
+  end
+  if valid_request() then
     hover_winid = vim.api.nvim_open_win(hover_bufnr, false, popup_options(source))
   end
 
@@ -217,7 +221,7 @@ function M.show(text, opts)
   end
   vim.b[hover_bufnr].comment_translate_results = results
 
-  if not restored and not source.same_revision() then
+  if not valid_request() then
     if hover_source == source then
       M.close()
     end
