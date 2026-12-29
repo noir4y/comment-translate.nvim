@@ -634,46 +634,136 @@ describe('public translation workflows', function()
     )
   end
 
-  for _, restart in ipairs({ false, true }) do
-    it(
-      'refreshes inside a handler that cleared the filetype, restart=' .. tostring(restart),
-      function()
+  for _, timing in ipairs({ 'during clear', 'after clear', 'after restart' }) do
+    it('refreshes in an earlier FileType handler, ' .. timing, function()
+      local restart = timing == 'after restart'
+      api.nvim_create_autocmd('FileType', {
+        pattern = 'lua',
+        once = true,
+        callback = function(event)
+          assert(vim.treesitter.get_parser(event.buf, 'lua'))
+          vim.bo[event.buf].filetype = ''
+          if restart then
+            vim.treesitter.stop(event.buf)
+            vim.treesitter.start(event.buf, 'lua')
+          end
+          if timing ~= 'during clear' then
+            vim.cmd.CommentTranslateToggle()
+          end
+        end,
+      })
+      if timing == 'during clear' then
         api.nvim_create_autocmd('FileType', {
-          pattern = 'lua',
           once = true,
           callback = function(event)
-            assert(vim.treesitter.get_parser(event.buf, 'lua'))
-            vim.bo[event.buf].filetype = ''
-            if restart then
-              vim.treesitter.stop(event.buf)
-              vim.treesitter.start(event.buf, 'lua')
+            if event.match == '' then
+              vim.cmd.CommentTranslateToggle()
             end
-            vim.cmd.CommentTranslateToggle()
           end,
         })
-        configure()
-        untyped_buffer()
-        vim.bo[buf].commentstring = '-- %s'
-        api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', 'x=1-- second' })
-        vim.bo[buf].filetype = 'lua'
-        finish('first', 'one')
-        if restart then
-          finish('second', 'two')
-          inline({ { 0, ' → one' }, { 1, ' → two' } })
-        else
-          inline({ { 0, ' → one' } })
-        end
-        api.nvim_win_set_cursor(0, { 2, 7 })
-        vim.cmd.CommentTranslateHover()
-        if restart then
-          finish('second', 'new')
-          popup('new')
-        else
-          popup(nil)
-        end
       end
-    )
+      configure()
+      untyped_buffer()
+      vim.bo[buf].commentstring = '-- %s'
+      api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', 'x=1-- second' })
+      vim.bo[buf].filetype = 'lua'
+      flush()
+      finish('first', 'one')
+      if restart then
+        finish('second', 'two')
+        inline({ { 0, ' → one' }, { 1, ' → two' } })
+      else
+        inline({ { 0, ' → one' } })
+      end
+      api.nvim_win_set_cursor(0, { 2, 7 })
+      vim.cmd.CommentTranslateHover()
+      if restart then
+        finish('second', 'new')
+        popup('new')
+      else
+        popup(nil)
+      end
+    end)
   end
+
+  it('drops a deferred manual hover if the cursor moves before classification', function()
+    api.nvim_create_autocmd('FileType', {
+      pattern = 'lua',
+      once = true,
+      callback = function(event)
+        vim.bo[event.buf].filetype = ''
+        vim.cmd.CommentTranslateHover()
+      end,
+    })
+    configure()
+    untyped_buffer()
+    vim.bo[buf].commentstring = '-- %s'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', '-- second' })
+    api.nvim_win_set_cursor(0, { 1, 4 })
+    vim.bo[buf].filetype = 'lua'
+    api.nvim_win_set_cursor(0, { 2, 4 })
+    flush()
+    popup(nil)
+    vim.cmd.CommentTranslateHover()
+    finish('second', 'fresh')
+    popup('fresh')
+  end)
+
+  it('checks the latest clear after an explicit restart and another redirect', function()
+    local restart = true
+    api.nvim_create_autocmd('FileType', {
+      pattern = 'c',
+      nested = true,
+      callback = function(event)
+        assert(vim.treesitter.get_parser(event.buf, 'c'))
+        vim.bo[event.buf].filetype = ''
+        vim.bo[event.buf].filetype = ''
+        if restart then
+          vim.treesitter.stop(event.buf)
+          vim.treesitter.start(event.buf, 'c')
+        end
+      end,
+    })
+    configure()
+    untyped_buffer()
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1;// first', '// second' })
+    api.nvim_win_set_cursor(0, { 1, 9 })
+    vim.bo[buf].filetype = 'c'
+    vim.cmd.CommentTranslateHover()
+    requested('first')
+    restart = false
+    vim.bo[buf].filetype = 'c'
+    finish('first', 'late')
+    popup(nil)
+    vim.cmd.CommentTranslateHover()
+    popup(nil)
+    keys('<Leader>tt')
+    finish('second', 'new')
+    inline({ { 1, ' → new' } })
+  end)
+
+  it('keeps an explicit parser when BufEnter assigns the same empty filetype', function()
+    local old = buf
+    buf = api.nvim_create_buf(false, true)
+    vim.bo[buf].commentstring = '-- %s'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first' })
+    assert(vim.treesitter.get_parser(buf, 'lua'))
+    api.nvim_create_autocmd('BufEnter', {
+      buffer = buf,
+      once = true,
+      callback = function()
+        vim.bo[buf].filetype = ''
+      end,
+    })
+    api.nvim_buf_set_lines(old, 0, -1, false, { '' })
+    configure({ immersive = { enabled = true } })
+    idle()
+    api.nvim_set_current_buf(buf)
+    api.nvim_buf_delete(old, { force = true })
+    flush()
+    finish('first', 'new')
+    inline({ { 0, ' → new' } })
+  end)
 
   for _, replay in ipairs({ 'none', 'only', 'same turn', 'after reset' }) do
     it('keeps an explicit parser on an untyped buffer, event=' .. replay, function()
