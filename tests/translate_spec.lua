@@ -134,7 +134,7 @@ describe('backend cache isolation', function()
     end))
   end
 
-  for _, stage in ipairs({ 'new', 'start' }) do
+  for _, stage in ipairs({ 'new', 'start', 'start after exit' }) do
     it('completes a failed Job:' .. stage .. ' once and allows a retry', function()
       local fake = package.loaded['plenary.job']
       local new = fake.new
@@ -144,7 +144,10 @@ describe('backend cache isolation', function()
         end
         local job = new(self, opts)
         job.deferred = true
-        function job:start()
+        function job.start()
+          if stage == 'start after exit' then
+            job:finish()
+          end
           error('private job details')
         end
         return job

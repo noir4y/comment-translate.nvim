@@ -1156,7 +1156,7 @@ describe('public translation workflows', function()
     local fake = package.loaded['plenary.job']
     local new = fake.new
     function fake:new()
-      fake.new = new
+      self.new = new
       return {
         start = function()
           error('job startup failed')
