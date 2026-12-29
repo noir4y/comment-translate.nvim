@@ -157,7 +157,7 @@ describe('public translation workflows', function()
     idle()
   end
 
-  local function hold()
+  local function hold(event)
     local new_timer, dispatch = vim.uv.new_timer
     vim.uv.new_timer = function()
       return {
@@ -168,7 +168,7 @@ describe('public translation workflows', function()
         close = function() end,
       }
     end
-    local ok = pcall(api.nvim_exec_autocmds, 'CursorHold', { buffer = buf })
+    local ok = pcall(api.nvim_exec_autocmds, event or 'CursorHold', { buffer = buf })
     vim.uv.new_timer = new_timer
     assert.is_true(ok and type(dispatch) == 'function')
     idle()
@@ -206,6 +206,89 @@ describe('public translation workflows', function()
       popup('two')
     end)
   end
+
+  local function python_comments()
+    configure()
+    vim.bo[buf].filetype = 'python'
+    vim.bo[buf].commentstring = ''
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '# define FIRST 1 // current', '# define LAST 2' })
+    api.nvim_win_set_cursor(0, { 1, 21 })
+  end
+
+  it('cancels a hover timer when the filetype changes before dispatch', function()
+    python_comments()
+    local dispatch = hold()
+    vim.cmd('noautocmd setlocal filetype=c')
+    dispatch()
+    flush()
+    popup(nil)
+  end)
+
+  for _, entry in ipairs({ 'CursorHold', 'CursorHoldI', '<Leader>th', '<Leader>tc' }) do
+    it('discards a pending ' .. entry .. ' and refreshes with the new filetype', function()
+      python_comments()
+      if entry == 'CursorHold' or entry == 'CursorHoldI' then
+        local dispatch = hold(entry)
+        dispatch()
+        flush()
+      else
+        keys(entry)
+      end
+      requested('define FIRST 1 // current')
+      vim.bo[buf].filetype = 'c'
+      finish('define FIRST 1 // current', 'late')
+      popup(nil)
+
+      vim.cmd.CommentTranslateHover()
+      finish('current', 'new')
+      popup('new')
+    end)
+  end
+
+  it('stops a pending batch and refreshes only comments in the new filetype', function()
+    python_comments()
+    keys('<Leader>tt')
+    requested('define FIRST 1 // current')
+    vim.bo[buf].filetype = 'c'
+    finish('define FIRST 1 // current', 'late')
+    inline({})
+
+    vim.cmd.CommentTranslateUpdate()
+    finish('current', 'new')
+    inline({ { 0, ' → new' } })
+  end)
+
+  it('does not resume a pending batch when the original filetype returns', function()
+    python_comments()
+    keys('<Leader>tt')
+    vim.bo[buf].filetype = 'c'
+    vim.bo[buf].filetype = 'python'
+    finish('define FIRST 1 // current', 'late')
+    inline({})
+  end)
+
+  it('keeps a pending batch when the filetype is set to the same value', function()
+    configure()
+    keys('<Leader>tt')
+    vim.bo[buf].filetype = 'lua'
+    finish('first', 'one')
+    finish('last', 'two')
+    inline({ { 0, ' → one' }, { 2, ' → two' } })
+  end)
+
+  it('reuses an open hover when the new filetype selects the same text', function()
+    configure()
+    vim.bo[buf].filetype = 'python'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '# same' })
+    api.nvim_win_set_cursor(0, { 1, 3 })
+    vim.cmd.CommentTranslateHover()
+    finish('same', 'one')
+    vim.bo[buf].filetype = 'ruby'
+    local dispatch = hold()
+    dispatch()
+    flush()
+    popup('one')
+  end)
 
   it('shows comments in order and stops the refreshed batch after an edit', function()
     configure()
