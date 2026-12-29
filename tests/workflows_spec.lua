@@ -883,33 +883,40 @@ describe('public translation workflows', function()
     inline({ { 1, ' → new' } })
   end)
 
-  for _, outer in ipairs({ 'BufEnter', 'FileType', 'separate FileType handlers' }) do
+  for _, outer in ipairs({ 'BufEnter', 'FileType', 'separate FileType handlers', 'wildcards' }) do
     it('isolates successive clears inside ' .. outer, function()
+      local wildcard = outer == 'wildcards'
       if outer == 'BufEnter' then
         untyped_buffer()
       end
       api.nvim_buf_set_lines(buf, 0, -1, false, { 'value = [[', 'x=1;// hidden', ']]' })
       api.nvim_win_set_cursor(0, { 2, 7 })
       api.nvim_create_autocmd('FileType', {
-        pattern = 'c',
-        once = true,
+        pattern = wildcard and '*' or 'c',
         callback = function(event)
+          if event.match ~= 'c' then
+            return
+          end
           vim.treesitter.start(event.buf, 'c')
           vim.bo[event.buf].filetype = ''
           assert(vim.treesitter.get_parser(event.buf, 'lua'))
+          return true
         end,
       })
-      local separate = outer == 'separate FileType handlers'
+      local separate = wildcard or outer == 'separate FileType handlers'
       local function register_clear()
         api.nvim_create_autocmd(outer == 'BufEnter' and 'BufEnter' or 'FileType', {
-          pattern = outer == 'BufEnter' and '*' or 'text',
+          pattern = (wildcard or outer == 'BufEnter') and '*' or 'text',
           nested = true,
-          once = true,
-          callback = function()
+          callback = function(event)
+            if wildcard and event.match ~= 'text' then
+              return
+            end
             vim.bo[buf].filetype = ''
             if not separate then
               vim.bo[buf].filetype = 'c'
             end
+            return true
           end,
         })
       end
@@ -936,6 +943,78 @@ describe('public translation workflows', function()
       end
       flush()
       popup(nil)
+      vim.cmd.CommentTranslateHover()
+      popup(nil)
+      keys('<Leader>tt')
+      flush()
+      inline({})
+    end)
+  end
+
+  for _, variant in ipairs({ 'inside', 'replay', 'other' }) do
+    it('keeps nested clears scoped to their source ' .. variant, function()
+      untyped_buffer()
+      local other, replaying
+      local inside = variant == 'inside'
+      if variant == 'other' then
+        other = api.nvim_create_buf(false, true)
+        api.nvim_create_autocmd('FileType', {
+          buffer = other,
+          once = true,
+          nested = true,
+          callback = function()
+            vim.bo[buf].filetype = ''
+          end,
+        })
+      end
+      api.nvim_create_autocmd('FileType', {
+        pattern = 'c',
+        once = true,
+        nested = true,
+        callback = function()
+          if replaying then
+            return
+          end
+          assert(vim.treesitter.get_parser(buf, 'c'))
+          if other then
+            vim.bo[other].filetype = 'text'
+          else
+            vim.bo[buf].filetype = ''
+          end
+          if variant == 'replay' then
+            replaying = true
+            vim.cmd('doautocmd FileType c')
+          end
+        end,
+      })
+      if inside then
+        api.nvim_create_autocmd('FileType', {
+          buffer = buf,
+          once = true,
+          nested = true,
+          callback = function(event)
+            if replaying then
+              return
+            end
+            replaying = true
+            assert.equals('', event.match)
+            vim.cmd('doautocmd FileType')
+            vim.treesitter.stop(buf)
+            vim.treesitter.start(buf, 'lua')
+            assert(vim.treesitter.get_parser(buf, 'c'))
+          end,
+        })
+      end
+      configure({ targets = { string = false } })
+      vim.bo[buf].commentstring = ''
+      local lines = inside and { 'value = [[', '// hidden', ']]' } or { 'x=1;// hidden' }
+      api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+      api.nvim_win_set_cursor(0, inside and { 2, 4 } or { 1, 8 })
+      vim.bo[buf].filetype = 'c'
+      assert.equals('', vim.bo[buf].filetype)
+      if other then
+        api.nvim_buf_delete(other, { force = true })
+      end
       vim.cmd.CommentTranslateHover()
       popup(nil)
       keys('<Leader>tt')
