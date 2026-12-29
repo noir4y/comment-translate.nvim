@@ -179,8 +179,19 @@ describe('public translation workflows', function()
     api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first', '-- second' })
     api.nvim_win_set_cursor(0, { 1, 7 })
     assert(vim.treesitter.get_parser(buf, 'lua'))
+    local refreshed = false
+    api.nvim_create_autocmd('FileType', {
+      buffer = buf,
+      once = true,
+      callback = function()
+        vim.cmd.CommentTranslateHover()
+        refreshed = true
+      end,
+    })
     configure()
     vim.bo[buf].filetype = ''
+    assert.is_true(refreshed)
+    popup(nil)
     vim.cmd.CommentTranslateHover()
     popup(nil)
     keys('<Leader>tt')
@@ -453,9 +464,9 @@ describe('public translation workflows', function()
 
   it('forgets the parser used by CursorMoved before the first request', function()
     configure()
-    vim.bo[buf].filetype = 'python'
+    vim.bo[buf].filetype = 'c'
     vim.bo[buf].commentstring = ''
-    api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1# first', '# second' })
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1;// first', '// second' })
     api.nvim_win_set_cursor(0, { 1, 6 })
     local defer, check = vim.defer_fn
     vim.defer_fn = function(callback)
@@ -476,13 +487,13 @@ describe('public translation workflows', function()
 
   it('keeps the selected highlighter when another caller looks up a different parser', function()
     configure({ targets = { string = false } })
-    api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', 'value = [[', 'x=1# hidden', ']]' })
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', 'value = [[', 'x=1;// hidden', ']]' })
     api.nvim_win_set_cursor(0, { 1, 3 })
     vim.cmd.CommentTranslateHover()
     vim.bo[buf].filetype = ''
     vim.treesitter.stop(buf)
     vim.treesitter.start(buf, 'lua')
-    assert(vim.treesitter.get_parser(buf, 'python'))
+    assert(vim.treesitter.get_parser(buf, 'c'))
     finish('first', 'late')
     popup(nil)
     api.nvim_win_set_cursor(0, { 3, 7 })
@@ -521,27 +532,58 @@ describe('public translation workflows', function()
     inline({})
   end)
 
-  it('remembers an observed change before a FileType callback settles', function()
-    configure()
-    vim.bo[buf].filetype = 'python'
-    api.nvim_create_autocmd('FileType', {
-      buffer = buf,
-      once = true,
-      callback = function()
-        vim.cmd.CommentTranslateToggle()
-      end,
-    })
-    vim.bo[buf].filetype = 'lua'
-    requested('first')
-    vim.cmd('noautocmd setlocal filetype=c')
-    vim.cmd.CommentTranslateHover()
-    vim.bo[buf].filetype = 'lua'
-    finish('first', 'late')
-    inline({})
+  for _, check in ipairs({ 'hover', 'scheduled check' }) do
+    it('keeps a filetype change observed by ' .. check .. ' while leaving FileType', function()
+      configure()
+      vim.bo[buf].filetype = 'python'
+      api.nvim_create_autocmd('FileType', {
+        buffer = buf,
+        once = true,
+        callback = function()
+          vim.cmd.CommentTranslateToggle()
+        end,
+      })
+      vim.bo[buf].filetype = 'lua'
+      requested('first')
+      vim.cmd('noautocmd setlocal filetype=c')
+      if check == 'hover' then
+        vim.cmd.CommentTranslateHover()
+      else
+        flush()
+      end
+      vim.bo[buf].filetype = 'lua'
+      finish('first', 'late')
+      inline({})
+    end)
+  end
+
+  local function untyped_buffer()
+    local old = buf
+    buf = api.nvim_create_buf(false, true)
+    api.nvim_set_current_buf(buf)
+    api.nvim_buf_delete(old, { force = true })
+  end
+
+  it('skips empty SQL block comments before and after clearing filetype', function()
+    configure({ targets = { string = false } })
+    untyped_buffer()
+    vim.bo[buf].filetype = 'sql'
+    vim.bo[buf].commentstring = ''
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '/**/', '/* */', 'SELECT 1;' })
+    for _, filetype in ipairs({ 'sql', '' }) do
+      vim.bo[buf].filetype = filetype
+      for row = 1, 2 do
+        api.nvim_win_set_cursor(0, { row, 2 })
+        vim.cmd.CommentTranslateHover()
+        flush()
+        popup(nil)
+      end
+    end
   end)
 
   it('accepts a SQL block comment when both parsers agree after clearing filetype', function()
     configure({ targets = { string = false } })
+    untyped_buffer()
     vim.bo[buf].filetype = 'sql'
     vim.bo[buf].commentstring = ''
     api.nvim_buf_set_lines(buf, 0, -1, false, { '/* first */', 'SELECT 1;' })
@@ -555,21 +597,24 @@ describe('public translation workflows', function()
     popup('fresh')
   end)
 
-  it('keeps an explicit parser on a buffer that never had a filetype', function()
-    configure()
-    local old = buf
-    buf = api.nvim_create_buf(false, true)
-    api.nvim_set_current_buf(buf)
-    api.nvim_buf_delete(old, { force = true })
-    assert.equals('', vim.bo[buf].filetype)
-    vim.bo[buf].commentstring = '-- %s'
-    api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first' })
-    api.nvim_win_set_cursor(0, { 1, 7 })
-    assert(vim.treesitter.get_parser(buf, 'lua'))
-    vim.cmd.CommentTranslateHover()
-    finish('first', 'new')
-    popup('new')
-  end)
+  for _, replay in ipairs({ false, true }) do
+    it('keeps an explicit parser on an untyped buffer, event=' .. tostring(replay), function()
+      configure()
+      untyped_buffer()
+      assert.equals('', vim.bo[buf].filetype)
+      vim.bo[buf].commentstring = '-- %s'
+      api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first' })
+      api.nvim_win_set_cursor(0, { 1, 7 })
+      assert(vim.treesitter.get_parser(buf, 'lua'))
+      if replay then
+        vim.cmd('doautocmd FileType lua')
+        assert.equals('', vim.bo[buf].filetype)
+      end
+      vim.cmd.CommentTranslateHover()
+      finish('first', 'new')
+      popup('new')
+    end)
+  end
 
   it('uses a parser started explicitly after clearing the filetype', function()
     configure()
