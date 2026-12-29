@@ -242,9 +242,9 @@ triggering such an event with |:doautocmd| has the same effect. If you
 suppress the event and restore the original filetype before the next
 check, the plugin cannot detect the change.
 
-If a handler requests a translation while the filetype is being cleared,
-the plugin waits for the handlers to finish before selecting text. Moving
-the cursor before then also cancels a pending hover.
+If a |FileType| handler clears the filetype, the plugin may defer target
+selection until the nested handlers finish. Moving the cursor during
+that wait cancels a pending hover.
 
 SELECTION REPLACEMENT                            *comment-translate-selection*
 
