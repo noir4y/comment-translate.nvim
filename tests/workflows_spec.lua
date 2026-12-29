@@ -743,10 +743,19 @@ describe('public translation workflows', function()
     inline({ { 1, ' → new' } })
   end)
 
-  for _, initial in ipairs({ 'typed', 'untyped', 'empty assignment' }) do
+  for _, initial in ipairs({ 'typed', 'untyped', 'empty assignment', 'User', 'replay' }) do
     it('keeps a parser restarted inside the clear handler after ' .. initial, function()
       if initial ~= 'typed' then
         untyped_buffer()
+      end
+      if initial == 'User' then
+        api.nvim_create_autocmd('User', {
+          pattern = 'TestHover',
+          once = true,
+          callback = function()
+            vim.cmd.CommentTranslateHover()
+          end,
+        })
       end
       local clearing = false
       api.nvim_create_autocmd('FileType', {
@@ -757,18 +766,27 @@ describe('public translation workflows', function()
           clearing = true
           assert(vim.treesitter.get_parser(event.buf, 'c'))
           vim.bo[event.buf].filetype = ''
+          if initial == 'replay' then
+            vim.cmd('doautocmd FileType')
+          end
         end,
       })
       api.nvim_create_autocmd('FileType', {
         buffer = buf,
+        nested = true,
         callback = function(event)
           if not clearing or event.match ~= '' then
             return
           end
-          vim.cmd.CommentTranslateHover()
+          if initial == 'User' then
+            api.nvim_exec_autocmds('User', { pattern = 'TestHover' })
+          else
+            vim.cmd.CommentTranslateHover()
+          end
           vim.treesitter.stop(buf)
           vim.treesitter.start(buf, 'lua')
           assert(vim.treesitter.get_parser(buf, 'c'))
+          return true
         end,
       })
       configure({ targets = { string = false } })
@@ -833,6 +851,47 @@ describe('public translation workflows', function()
     keys('<Leader>tt')
     finish('second', 'new')
     inline({ { 1, ' → new' } })
+  end)
+
+  it('does not carry a later hover into the next nested clear', function()
+    untyped_buffer()
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'value = [[', 'x=1;// hidden', ']]' })
+    api.nvim_win_set_cursor(0, { 2, 7 })
+    api.nvim_create_autocmd('FileType', {
+      pattern = 'c',
+      once = true,
+      callback = function(event)
+        vim.treesitter.start(event.buf, 'c')
+        vim.bo[event.buf].filetype = ''
+        assert(vim.treesitter.get_parser(event.buf, 'lua'))
+      end,
+    })
+    api.nvim_create_autocmd('BufEnter', {
+      buffer = buf,
+      nested = true,
+      once = true,
+      callback = function()
+        vim.bo[buf].filetype = ''
+        vim.bo[buf].filetype = 'c'
+      end,
+    })
+    configure({ targets = { string = false } })
+    api.nvim_create_autocmd('FileType', {
+      buffer = buf,
+      once = true,
+      callback = function(event)
+        assert.equals('', event.match)
+        vim.cmd.CommentTranslateHover()
+      end,
+    })
+    api.nvim_exec_autocmds('BufEnter', { buffer = buf })
+    flush()
+    popup(nil)
+    vim.cmd.CommentTranslateHover()
+    popup(nil)
+    keys('<Leader>tt')
+    flush()
+    inline({})
   end)
 
   it('keeps an explicit parser when BufEnter assigns the same empty filetype', function()
