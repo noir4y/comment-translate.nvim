@@ -82,10 +82,26 @@ if strict then
     error('Pending tests are forbidden in strict real-parser mode')
   end
   _G.pending = busted.pending
+  local executed = 0
   local format_results = busted.format_results
   busted.format_results = function(results)
     format_results(results)
-    print('Executed: ' .. (#results.pass + #results.fail))
+    executed = #results.pass + #results.fail
+    print('Executed: ' .. executed)
     print('Pending: ' .. pending_count)
+  end
+
+  -- Plenary exits successfully without calling format_results if no suite ran.
+  local run = busted.run
+  busted.run = function(file)
+    vim.api.nvim_create_autocmd('VimLeavePre', {
+      callback = function()
+        if vim.v.exiting == 0 and executed == 0 then
+          io.stderr:write('No tests executed\n')
+          vim.cmd('cquit 1')
+        end
+      end,
+    })
+    return run(file)
   end
 end

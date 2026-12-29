@@ -198,7 +198,8 @@ Run these commands at the repository root. Translation tests use fake jobs.
 For parser changes, start with `make test-real-parsers FILE=tests/parser_targets_spec.lua`
 and `make test-real-parsers FILE=tests/parser_spec.lua`. Then run the full
 strict suite. CI runs it on Neovim 0.10.0, stable, and nightly.
-Strict tests fail on missing parsers, load errors, or pending cases.
+Strict mode fails if a parser is missing, a file fails to load, a test is
+pending, or a spec runs no tests.
 In quick tests, a pending case can count as successful without running.
 
 The first strict run needs network access, Git, curl, gzip, tar, a C compiler,

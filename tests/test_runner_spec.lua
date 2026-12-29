@@ -103,16 +103,35 @@ describe('strict real-parser test runner', function()
       assert.is_true(output:find('Test fixture does not match pinned recipe', 1, true) ~= nil)
     end)
 
-    it('returns a failing exit code and records attempted pending tests', function()
+    local function run_spec(lines)
       local path = vim.fn.tempname() .. '.lua'
       table.insert(temporary_paths, path)
-      vim.fn.writefile({
+      assert.equals(0, vim.fn.writefile(lines, path))
+      return child('lua require("plenary.busted").run(' .. string.format('%q', path) .. ')')
+    end
+
+    it('rejects a spec that runs no tests, with or without a suite', function()
+      for _, lines in ipairs({ {}, { "describe('empty', function() end)" } }) do
+        local code, output = run_spec(lines)
+        assert.is_true(code ~= 0)
+        assert.is_truthy(output:find('No tests executed', 1, true))
+      end
+    end)
+
+    it('accepts a spec that runs one passing test', function()
+      local code, output = run_spec({
+        "describe('suite', function() it('runs', function() assert.is_true(true) end) end)",
+      })
+      assert.equals(0, code)
+      assert.is_truthy(output:find('Executed: 1', 1, true))
+    end)
+
+    it('returns a failing exit code and records attempted pending tests', function()
+      local code, output = run_spec({
         "describe('controlled runner fixture', function()",
         "  it('cannot skip', function() pending('unavailable fixture') end)",
         'end)',
-      }, path)
-      local command = 'lua require("plenary.busted").run(' .. string.format('%q', path) .. ')'
-      local code, output = child(command)
+      })
       assert.is_true(code ~= 0)
       assert.is_true(
         output:find('Pending tests are forbidden in strict real-parser mode', 1, true) ~= nil

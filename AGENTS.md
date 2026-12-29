@@ -4,9 +4,8 @@ Reply in Japanese. Write tracked documentation in English.
 
 ## Scope of work
 
-- Use the request, linked issue and public contract to identify the outcome,
-  behavior to preserve and checks that would prove both. Keep reviews read-only
-  unless the user requests changes.
+- Derive the expected behavior and checks from the request, linked issue and
+  public contract. Include existing behavior that callers rely on.
 - For each proposed fix, ask what would still fail without it. Keep the smallest
   change that meets the goal and fixes regressions caused by the PR, including
   those in other callers. Leave independent improvements for separate work.
@@ -14,19 +13,24 @@ Reply in Japanese. Write tracked documentation in English.
   adding another exception, cache or state transition, check whether removing
   or simplifying part of the PR would meet the same requirements. Preserve
   required behavior and regression tests.
-- Re-review the latest changes, affected callers and open findings. Stop when
-  the agreed checks pass and the in-scope findings are resolved. Report any
-  blockers. Reopen settled decisions only for new evidence, changed requirements
-  or an explicit request. Keep case history in tests or the PR.
+- Stop when the agreed checks pass and the in-scope findings are resolved.
+  Report blockers and unverified cases. Keep regression cases in tests and
+  decision history in the PR. Reopen settled decisions only for new evidence,
+  changed requirements or an explicit request.
 
 ## Code Review Rules
 
-- Verify the target branch and revision. Compare the PR with its merge base
-  and include local changes when requested. Report only a missed acceptance
-  criterion or a defect the PR introduces, makes reachable or worsens.
+- Keep reviews read-only unless the user requests changes. Verify the target
+  branch and revision. Compare the PR with its merge base and include local
+  changes when requested.
+- Report only a missed acceptance criterion or a defect the PR introduces,
+  makes reachable or worsens.
   Cite the affected line and show how the change or omission causes an
   observable failure, using a reproduction or a concrete code path. Group
   cases with one cause into one finding.
+- After addressing feedback, get an independent review of the latest changes,
+  affected callers and open findings. Identify the revision and local changes
+  reviewed. Recheck each finding against its original trigger before closing it.
 - Omit unrelated defects, speculative extensions and style advice. Reserve
   serious unrelated privacy or data-loss risks for a private handoff to the
   user. A review can end with zero findings.
@@ -75,14 +79,18 @@ and the target settings. A clean prefix can also misclassify text.
 ## Verification
 
 Use the Make targets in [Development](README.md#development) and
-`.github/workflows/ci.yml` in place of generic script commands.
+[CI](.github/workflows/ci.yml) in place of generic script commands.
 
-- Reproduce a bug on the affected revision and check the same case after the
-  fix alongside a working neighbor. Compare the merge base when origin matters.
+- Reproduce a bug on the affected revision. Add a regression test that fails
+  there and passes after the fix. Check a working neighbor that differs in
+  one relevant condition. Compare the merge base when origin matters.
 - For request changes, use synthetic input and a fake `plenary.job`. Never call
   real translation services in tests. With caching off, verify zero translation
   attempts and zero HTTP requests for excluded text. For allowed text, check
-  the exact body and request count at both boundaries without printing payloads.
+  the exact bodies, order and count at both boundaries without printing payloads.
+  Use the [workflow tests](tests/replay/README.md#run-focused-checks) for
+  editor events and delayed replies. Judge each request against the current
+  contract even when a historical fixture passes.
 - For parser changes, check first use with real parsers, relevant injections
   and fallback configurations. Include multibyte text when ranges change.
 - For code changes, start with the affected spec, then run `make fmt-check`,
