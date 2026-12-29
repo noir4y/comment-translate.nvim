@@ -883,7 +883,7 @@ describe('public translation workflows', function()
     inline({ { 1, ' → new' } })
   end)
 
-  for _, outer in ipairs({ 'BufEnter', 'FileType' }) do
+  for _, outer in ipairs({ 'BufEnter', 'FileType', 'separate FileType handlers' }) do
     it('isolates successive clears inside ' .. outer, function()
       if outer == 'BufEnter' then
         untyped_buffer()
@@ -899,17 +899,29 @@ describe('public translation workflows', function()
           assert(vim.treesitter.get_parser(event.buf, 'lua'))
         end,
       })
-      api.nvim_create_autocmd(outer, {
-        pattern = outer == 'FileType' and 'text' or '*',
-        nested = true,
-        once = true,
-        callback = function()
-          vim.bo[buf].filetype = ''
-          vim.bo[buf].filetype = 'c'
-        end,
-      })
+      local separate = outer == 'separate FileType handlers'
+      local function register_clear()
+        api.nvim_create_autocmd(outer == 'BufEnter' and 'BufEnter' or 'FileType', {
+          pattern = outer == 'BufEnter' and '*' or 'text',
+          nested = true,
+          once = true,
+          callback = function()
+            vim.bo[buf].filetype = ''
+            if not separate then
+              vim.bo[buf].filetype = 'c'
+            end
+          end,
+        })
+      end
+      if not separate then
+        register_clear()
+      end
       configure({ targets = { string = false } })
-      if outer == 'FileType' then
+      if separate then
+        register_clear()
+        vim.bo[buf].filetype = 'text'
+        vim.bo[buf].filetype = 'c'
+      elseif outer == 'FileType' then
         vim.bo[buf].filetype = 'text'
       else
         api.nvim_create_autocmd('FileType', {
