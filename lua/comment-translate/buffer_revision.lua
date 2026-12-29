@@ -44,23 +44,20 @@ local function capture_highlighter(bufnr)
 end
 
 -- An earlier FileType handler can clear a language before we see it.
--- Distinguish a nested clear from a separate assignment of the empty value.
-local function nested_filetype()
+-- A replay at the same depth must not hide an explicit parser restart.
+local function filetype_depth()
   if vim.fn.exists('*getstacktrace') == 1 then
-    local found = false
+    local depth = 0
     for _, frame in ipairs(vim.fn.getstacktrace()) do
       if frame.event and frame.event:match('^FileType ') then
-        if found then
-          return true
-        end
-        found = true
+        depth = depth + 1
       end
     end
-    return false
+    return depth
   end
   -- Neovim 0.10 only exposes the formatted call stack.
   local _, depth = ('..' .. vim.fn.expand('<stack>')):gsub('%.%.FileType ', '')
-  return depth > 1
+  return depth
 end
 
 function M.filetype_revision(bufnr, match)
@@ -81,14 +78,30 @@ function M.filetype_revision(bufnr, match)
   if previous and previous.value ~= '' then
     current.cleared = capture_highlighter(bufnr)
   end
+  local nested = current.empty_events
   if match and match ~= '' then
-    current.cleared = current.empty_event or current.cleared
-    current.empty_event = nil
-  elseif not current.empty_event and vim.fn.did_filetype() == 1 and nested_filetype() then
-    current.empty_event = capture_highlighter(bufnr)
-    require('comment-translate.autocmds').after_autocmds(function()
-      current.empty_event = nil
-    end)
+    -- Only a direct child can describe the clear of this language.
+    local child = nested and nested[filetype_depth() + 1]
+    if child and child.seen then
+      current.cleared = child
+    end
+    current.empty_events = nil
+  elseif vim.fn.did_filetype() == 1 then
+    local depth = filetype_depth()
+    if depth <= 1 then
+      return current
+    end
+    if not nested then
+      nested = {}
+      current.empty_events = nested
+      require('comment-translate.autocmds').after_autocmds(function()
+        current.empty_events = nil
+      end)
+    end
+    nested[depth] = nested[depth] or capture_highlighter(bufnr)
+    if match == '' then
+      nested[depth].seen = true
+    end
   end
   return current
 end
