@@ -415,6 +415,99 @@ describe('public translation workflows', function()
     inline({ { 1, ' → new' } })
   end)
 
+  it('distinguishes a highlighter retained during hover delay from a restart', function()
+    configure()
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1-- first', '-- second' })
+    api.nvim_win_set_cursor(0, { 1, 7 })
+    local dispatch = hold()
+    vim.treesitter.start(buf, 'lua')
+    vim.cmd('noautocmd setlocal filetype=')
+    dispatch()
+    flush()
+    popup(nil)
+    vim.cmd.CommentTranslateHover()
+    popup(nil)
+    keys('<Leader>tt')
+    finish('second', 'new')
+    inline({ { 1, ' → new' } })
+
+    vim.treesitter.stop(buf)
+    vim.treesitter.start(buf, 'lua')
+    vim.cmd.CommentTranslateHover()
+    finish('first', 'current')
+    popup('current')
+  end)
+
+  it('forgets the parser used by CursorMoved before the first request', function()
+    configure()
+    vim.bo[buf].filetype = 'python'
+    vim.bo[buf].commentstring = ''
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'x=1# first', '# second' })
+    api.nvim_win_set_cursor(0, { 1, 6 })
+    local defer, check = vim.defer_fn
+    vim.defer_fn = function(callback)
+      check = callback
+    end
+    local ok = pcall(api.nvim_exec_autocmds, 'CursorMoved', { buffer = buf })
+    vim.defer_fn = defer
+    assert.is_true(ok and type(check) == 'function')
+    check()
+    vim.bo[buf].filetype = ''
+    hold()()
+    flush()
+    popup(nil)
+    keys('<Leader>tt')
+    finish('second', 'new')
+    inline({ { 1, ' → new' } })
+  end)
+
+  it('keeps the selected highlighter when another caller looks up a different parser', function()
+    configure({ targets = { string = false } })
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '-- first', 'value = [[', 'x=1# hidden', ']]' })
+    api.nvim_win_set_cursor(0, { 1, 3 })
+    vim.cmd.CommentTranslateHover()
+    vim.bo[buf].filetype = ''
+    vim.treesitter.stop(buf)
+    vim.treesitter.start(buf, 'lua')
+    assert(vim.treesitter.get_parser(buf, 'python'))
+    finish('first', 'late')
+    popup(nil)
+    api.nvim_win_set_cursor(0, { 3, 7 })
+    hold()()
+    flush()
+    popup(nil)
+    keys('<Leader>tt')
+    finish('first', 'new')
+    inline({ { 0, ' → new' } })
+  end)
+
+  it('rejects a comment found only inside a retained Markdown table cell', function()
+    configure()
+    local query = vim.treesitter.query
+    local get = query.get
+    query.get = function(lang, name)
+      if lang == 'markdown' and name == 'injections' then
+        return query.parse(lang, '')
+      end
+      return get(lang, name)
+    end
+    vim.bo[buf].filetype = 'markdown'
+    vim.bo[buf].commentstring = ''
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '| a | b |', '|---|---|', '|# first|second|' })
+    api.nvim_win_set_cursor(0, { 3, 4 })
+    local ok = pcall(vim.cmd.CommentTranslateHover)
+    query.get = get
+    assert.is_true(ok)
+    vim.bo[buf].filetype = ''
+    finish('first', 'late')
+    popup(nil)
+    hold()()
+    flush()
+    popup(nil)
+    keys('<Leader>tt')
+    inline({})
+  end)
+
   it('keeps an explicit parser on a buffer that never had a filetype', function()
     configure()
     local old = buf

@@ -1236,6 +1236,29 @@ describe('translation work across setup', function()
     assert.equals(2, marks(bufnr))
   end)
 
+  for _, event in ipairs({ 'BufLeave', 'BufUnload', 'BufWipeout' }) do
+    it('discards a popup translation if ' .. event .. ' changes its filetype', function()
+      plugin.setup({ cache = { enabled = false } })
+      hover.show('```lua\n-- 日本語\n```')
+      local popup = hover.bufnr()
+      vim.api.nvim_set_current_win(hover.winid())
+      vim.api.nvim_win_set_cursor(0, { 2, 3 })
+      vim.cmd.CommentTranslateHover()
+      expect_request(1, '日本語')
+      local changed = false
+      on_return(event, popup, function()
+        vim.bo[popup].filetype = 'c'
+        changed = true
+      end)
+      finish(1, 'nested')
+      assert.is_true(changed)
+      assert.is_false(vim.api.nvim_buf_is_loaded(popup))
+      assert.is_nil(hover.winid())
+      assert.equals(1, #attempts)
+      assert.equals(1, #jobs)
+    end)
+  end
+
   it('checks the original popup if its buffer survives in a split', function()
     plugin.setup({ cache = { enabled = false } })
     hover.show('```lua\n-- 日本語\n```')
