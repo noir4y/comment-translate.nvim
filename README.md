@@ -121,6 +121,7 @@ disable a mapping, see `:help comment-translate-keymaps`.
 
 Tree-sitter identifies translation targets. Where the plugin falls back to
 regular expressions, it can mistake text inside a string for a comment.
+Triggering `FileType` for another language also cancels pending translations.
 If you clear the filetype, the plugin can skip targets when a retained
 parser and regular expressions disagree.
 Ambiguous or incomplete embedded code can also prevent translation.

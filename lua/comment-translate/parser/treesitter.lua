@@ -1473,6 +1473,9 @@ function M.get_text_at_position(bufnr, row, col, active)
         local text = regex.get_string_at_position(bufnr, row, col, { target:range() })
         return text, 'string', true
       end
+      if target:type() == 'marginalia' then
+        return get_target_text(target, bufnr, language_tree ~= parser), 'bounded_comment', true
+      end
       if is_php and category == 'comment' then
         return get_target_text(target, bufnr, false, true), 'bounded_comment', true
       end

@@ -236,8 +236,11 @@ you refresh or disable the mode. A normal save, buffer entry, or
 `:noautocmd write` preserves the batch if the text and filetype stay the same.
 
 Hover and immersive mode check the filetype on |FileType| and when they
-resume work. If you suppress the event and restore the original filetype
-before the next check, the plugin cannot detect the change.
+resume work. A |FileType| event for a different language cancels pending
+work even if another handler has restored the original option. Manually
+triggering such an event with |:doautocmd| has the same effect. If you
+suppress the event and restore the original filetype before the next
+check, the plugin cannot detect the change.
 
 SELECTION REPLACEMENT                            *comment-translate-selection*
 
