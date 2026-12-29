@@ -92,22 +92,6 @@ local function fallback_at_cursor(bufnr, row, col, fallback_range)
   return nil, nil
 end
 
--- Neovim can retain a parser and even its highlighter after 'filetype'
--- is cleared. vim.treesitter.start() can activate the same parser again.
-local typed_highlighters = setmetatable({}, { __mode = 'k' })
-
-local function needs_confirmation(bufnr)
-  local active = vim.treesitter.highlighter.active[bufnr]
-  if vim.bo[bufnr].filetype == '' then
-    return buffer_revision.filetype_was_cleared(bufnr)
-      and (not active or typed_highlighters[active])
-  end
-  if active then
-    typed_highlighters[active] = true
-  end
-  return false
-end
-
 ---@param bufnr? number
 ---@return string?, string?
 function M.get_text_at_cursor(bufnr)
@@ -115,16 +99,18 @@ function M.get_text_at_cursor(bufnr)
   local row, col = unpack(vim.api.nvim_win_get_cursor(0))
   row = row - 1
 
-  local confirm = needs_confirmation(bufnr)
-  local text, node_type, handled, fallback_range = treesitter.get_text_at_position(bufnr, row, col)
+  local active, confirm = buffer_revision.parser_context(bufnr)
+  local text, node_type, handled, fallback_range =
+    treesitter.get_text_at_position(bufnr, row, col, active)
   if not text then
     if handled then
       return nil, node_type
     end
-    return fallback_at_cursor(bufnr, row, col, fallback_range)
-  end
-
-  if node_type == 'bounded_string' then
+    text, node_type = fallback_at_cursor(bufnr, row, col, fallback_range)
+    if not text or not fallback_range then
+      return text, node_type
+    end
+  elseif node_type == 'bounded_string' then
     node_type = 'string'
   elseif node_type == 'bounded_comment' then
     node_type = 'comment'
@@ -149,8 +135,8 @@ end
 function M.get_all_comments(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
 
-  local confirm = needs_confirmation(bufnr)
-  local comments, handled, fallback_ranges, bounded = treesitter.get_all_comments(bufnr)
+  local active, confirm = buffer_revision.parser_context(bufnr)
+  local comments, handled, fallback_ranges, bounded = treesitter.get_all_comments(bufnr, active)
   if not handled then
     if php.language(vim.bo[bufnr].filetype) then
       return php.comments(bufnr)
