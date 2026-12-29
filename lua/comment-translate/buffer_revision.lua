@@ -60,6 +60,59 @@ local function filetype_depth()
   return depth
 end
 
+-- A FileType callback registered during an event cannot see that event.
+-- If it runs for the parent, the snapshot belongs to an earlier change.
+local function select_clear(current, events, first)
+  current.cleared = events.original
+  for i = first, #events do
+    local entry = events[i]
+    if entry.depth > events.depth and events.confirmed[entry.depth] then
+      current.cleared = entry
+      current.empty_events = nil
+      return
+    end
+  end
+end
+
+local function observe_clear(bufnr, current, depth, match)
+  local events = current.empty_events
+  if not events then
+    events = { confirmed = {} }
+    current.empty_events = events
+    require('comment-translate.autocmds').after_autocmds(function()
+      for _, entry in ipairs(events) do
+        pcall(vim.api.nvim_del_autocmd, entry.listener)
+      end
+      if current.empty_events == events then
+        current.empty_events = nil
+      end
+    end)
+  end
+  local last = events[#events]
+  if match == '' then
+    events.confirmed[depth] = true
+  elseif last and last.depth == depth and not last.seen then
+    return
+  end
+  local entry = capture_highlighter(bufnr)
+  entry.depth = depth
+  entry.seen = match == ''
+  local index = #events + 1
+  events[index] = entry
+  entry.listener = vim.api.nvim_create_autocmd('FileType', {
+    buffer = bufnr,
+    callback = function(args)
+      if
+        args.match ~= ''
+        and current.cleared == entry
+        and events.redirects == current.redirects
+      then
+        select_clear(current, events, index + 1)
+      end
+    end,
+  })
+end
+
 function M.filetype_revision(bufnr, match)
   local filetype = vim.bo[bufnr].filetype
   local state = track(bufnr)
@@ -78,29 +131,18 @@ function M.filetype_revision(bufnr, match)
   if previous and previous.value ~= '' then
     current.cleared = capture_highlighter(bufnr)
   end
-  local nested = current.empty_events
+  local events = current.empty_events
   if match and match ~= '' then
-    -- Only a direct child can describe the clear of this language.
-    local child = nested and nested[filetype_depth() + 1]
-    if child and child.seen then
-      current.cleared = child
+    if events then
+      events.depth = filetype_depth()
+      events.redirects = current.redirects
+      events.original = current.cleared
+      select_clear(current, events, 1)
     end
-    current.empty_events = nil
   elseif vim.fn.did_filetype() == 1 then
     local depth = filetype_depth()
-    if depth <= 1 then
-      return current
-    end
-    if not nested then
-      nested = {}
-      current.empty_events = nested
-      require('comment-translate.autocmds').after_autocmds(function()
-        current.empty_events = nil
-      end)
-    end
-    nested[depth] = nested[depth] or capture_highlighter(bufnr)
-    if match == '' then
-      nested[depth].seen = true
+    if depth > 1 then
+      observe_clear(bufnr, current, depth, match)
     end
   end
   return current
