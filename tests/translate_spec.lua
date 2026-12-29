@@ -134,6 +134,48 @@ describe('backend cache isolation', function()
     end))
   end
 
+  for _, stage in ipairs({ 'new', 'start' }) do
+    it('completes a failed Job:' .. stage .. ' once and allows a retry', function()
+      local fake = package.loaded['plenary.job']
+      local new = fake.new
+      function fake:new(opts)
+        if stage == 'new' then
+          error('private job details')
+        end
+        local job = new(self, opts)
+        job.deferred = true
+        function job:start()
+          error('private job details')
+        end
+        return job
+      end
+
+      local calls, value, notices = 0, nil, {}
+      vim.notify = function(message, level)
+        notices[#notices + 1] = { message, level }
+      end
+      translate.translate('fixture input', 'ja', nil, function(result)
+        calls, value = calls + 1, result
+      end)
+      assert.equals(0, calls)
+      flush()
+      if stage == 'start' then
+        jobs[1]:finish()
+        flush()
+      end
+      assert.equals(1, calls)
+      assert.is_nil(value)
+      assert.is_true(vim.deep_equal(notices, {
+        { 'comment-translate: LLM translation failed (curl error)', vim.log.levels.ERROR },
+      }))
+
+      fake.new = new
+      local expected = stage == 'new' and 'result-1' or 'result-2'
+      assert.equals(expected, await_request())
+      assert.equals(expected, await_request())
+    end)
+  end
+
   it('discards a response if the job reapplies settings while returning it', function()
     local calls, value = 0, nil
     local llm = require('comment-translate.translate.llm')

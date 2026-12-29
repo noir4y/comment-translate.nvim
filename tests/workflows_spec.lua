@@ -1151,6 +1151,29 @@ describe('public translation workflows', function()
     idle()
   end)
 
+  it('continues immersive translation when the first curl job cannot start', function()
+    configure()
+    local fake = package.loaded['plenary.job']
+    local new = fake.new
+    function fake:new()
+      fake.new = new
+      return {
+        start = function()
+          error('job startup failed')
+        end,
+      }
+    end
+    keys('<Leader>tt')
+    assert.is_true(vim.deep_equal(attempts, { 'first' }))
+    assert.equals(0, #jobs)
+    attempts = {}
+    flush()
+    assert.is_true(failed == 'comment-translate: Translation failed (curl error)')
+    failed = false
+    finish('last', 'two')
+    inline({ { 2, ' → two' } })
+  end)
+
   it('continues immersive translation after a malformed Google segment', function()
     configure()
     keys('<Leader>tt')
