@@ -65,26 +65,29 @@ function M.filetype_revision(bufnr, match)
     return current
   end
 
-  -- An earlier handler may request translation before we see the nested
-  -- FileType event. Keep its first snapshot only for that same event.
-  local cleared = previous and previous.value ~= '' and capture_highlighter(bufnr)
-  if cleared then
-    current.cleared = cleared
+  if previous and previous.value ~= '' then
+    current.cleared = capture_highlighter(bufnr)
   end
+
+  -- A nested clear can be observed by a request before our FileType
+  -- handler. Pair that observation with the next empty event only.
   local pending = current.empty_event
   if match and match ~= '' then
-    current.cleared = pending or current.cleared
+    current.cleared = pending and pending.snapshot or current.cleared
     current.empty_event = nil
   elseif vim.fn.did_filetype() == 1 and (match == '' or vim.fn.state('x') ~= '') then
-    if not pending or (match == '' and pending.seen) then
-      pending = cleared or capture_highlighter(bufnr)
+    if not pending then
+      pending = {}
       current.empty_event = pending
       require('comment-translate.autocmds').after_autocmds(function()
         current.empty_event = nil
       end)
     end
     if match == '' then
-      pending.seen = true
+      pending.snapshot = pending.before or capture_highlighter(bufnr)
+      pending.before = nil
+    elseif not pending.before and vim.fn.expand('<amatch>') == '' then
+      pending.before = capture_highlighter(bufnr)
     end
   end
   return current
