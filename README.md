@@ -237,7 +237,7 @@ difference from a historical fixture can give a local exit code of 1 without
 failing CI. A continuing failure worsens if it gains a failure reason, makes
 extra attempts or requests, or changes one incorrect body to another.
 
-CI also checks the [current PHP hover rules](doc/comment-translate.txt#L401-L412).
+CI also checks the [current PHP hover rules](doc/comment-translate.txt#L407-L418).
 Any attempt or fake HTTP request for an excluded HTML attribute fails the
 job, even if it satisfies a historical expectation. Review each increase
 in fake HTTP requests, including a verified comment after a button.

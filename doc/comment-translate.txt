@@ -264,10 +264,10 @@ translation can still replace several lines with one.
 - Characterwise (v) respects |'selection'| and UTF-8 character boundaries.
   With `virtualedit=all`, a selection can start or end inside a tab. The
   plugin sends the selected cells as spaces and preserves unselected cells
-  as spaces. A fully selected tab stays a tab in the request. On Neovim
-  0.10, this can differ from an exclusive yank that ends just after a tab.
-  If a saved offset no longer fits the tab, the plugin skips the request
-  and the edit.
+  as spaces. A fully selected tab stays a tab in the request. An exclusive
+  yank that ends just after a tab can differ on Neovim 0.10 or with
+  |'linebreak'| enabled. If a saved offset no longer fits the tab, the
+  plugin skips the request and the edit.
 - Linewise (V) replaces the selected lines.
 - Visual Block (CTRL-V) sends the selected rectangle in a single request.
   Each result line replaces the selected part of its row. Shorter results

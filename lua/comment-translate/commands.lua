@@ -165,11 +165,17 @@ function M.toggle_auto_hover()
 end
 
 local function tab_width(pos, line)
-  if line:sub(pos[3], pos[3]) ~= '\t' then
+  local row, col = pos[2], pos[3]
+  if line:sub(col, col) ~= '\t' then
     return 0
   end
-  local start = vim.fn.virtcol({ pos[2], pos[3] }, 1)[1]
-  return vim.fn.strdisplaywidth('\t', start - 1)
+  local start = vim.fn.virtcol({ row, col }, 1)[1]
+  local past = vim.fn.virtcol({ row, col + 1 }, 1)[1]
+  -- A wrap prefix or padding before a wide character belongs to the next byte.
+  while past > start and vim.fn.virtcol2col(0, row, past - 1) > col do
+    past = past - 1
+  end
+  return past - start
 end
 
 local function capture_span(bufnr, visual_mode)
