@@ -570,6 +570,41 @@ describe('visual selection replacement', function()
     assert.is_true(lines()[1] == 'TB')
   end)
 
+  it('should use the Visual word boundary just after a saved tab', function()
+    vim.o.virtualedit = 'all'
+    local group = vim.api.nvim_create_augroup('CommentTranslateTestWord', {})
+    for event, value in pairs({ ['*:v'] = 'exclusive', ['v:*'] = 'inclusive' }) do
+      vim.api.nvim_create_autocmd('ModeChanged', {
+        group = group,
+        pattern = event,
+        command = 'set selection=' .. value,
+      })
+    end
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'A\t日C' })
+    keys('gg0vaw<Esc>')
+    vim.cmd.CommentTranslateReplace()
+    vim.api.nvim_del_augroup_by_id(group)
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == 'A\t')
+    callback('T')
+    assert.is_true(lines()[1] == 'T日C')
+  end)
+
+  it('should leave Select mode before the next macro motion', function()
+    vim.o.virtualedit = 'all'
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { '\tABC', 'footer' })
+    keys('gg02lv6l<Esc>')
+    local saved = vim.o.selectmode
+    vim.o.selectmode = 'cmd'
+    keys(':CommentTranslateReplace<CR>j')
+    vim.o.selectmode = saved
+    assert.equals('n', vim.fn.mode())
+    assert.equals(2, vim.fn.line('.'))
+    assert.is_true(calls[1] == '      A')
+    callback('T')
+    assert.is_true(vim.deep_equal(lines(), { '  TBC', 'footer' }))
+  end)
+
   it('should exclude the wrap prefix from both adjacent tabs', function()
     local columns, showbreak = vim.o.columns, vim.wo.showbreak
     vim.o.columns = 80

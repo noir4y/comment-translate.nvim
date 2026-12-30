@@ -1230,6 +1230,44 @@ describe('public translation workflows', function()
     assert.is_true(api.nvim_get_current_line() == line)
   end)
 
+  it('rejects saved tab marks inside the UTF-8 replacement', function()
+    configure()
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    vim.bo[buf].tabstop = 8
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '\tABC' })
+    keys('gg02lv8l<Leader>tr')
+    finish('      ABC', '日')
+    vim.cmd.CommentTranslateReplace()
+    vim.wo.virtualedit = saved
+    idle()
+    assert.is_true(api.nvim_get_current_line() == '  日')
+  end)
+
+  it('keeps an invalid tab offset unchanged across retries', function()
+    configure()
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    vim.bo[buf].tabstop = 8
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '\tABC' })
+    keys('gg08lv4h<Esc>')
+    local group = api.nvim_create_augroup('CommentTranslateTestTabstop', {})
+    for event, value in pairs({ ['*:v'] = 2, ['v:*'] = 8 }) do
+      api.nvim_create_autocmd('ModeChanged', {
+        group = group,
+        pattern = event,
+        command = 'setlocal tabstop=' .. value,
+      })
+    end
+    vim.cmd.CommentTranslateReplace()
+    vim.cmd.CommentTranslateReplace()
+    api.nvim_del_augroup_by_id(group)
+    vim.wo.virtualedit = saved
+    idle()
+    assert.equals(4, vim.fn.getpos("'<")[4])
+    assert.is_true(api.nvim_get_current_line() == '\tABC')
+  end)
+
   it('removes only selected whitespace without an HTTP request', function()
     configure()
     local saved = vim.wo.virtualedit

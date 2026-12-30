@@ -269,14 +269,20 @@ local function capture_span(bufnr, first, last)
 end
 
 local function capture_saved_span(bufnr, first, last)
-  -- Validate before gv can clamp a saved offset after a tabstop change.
   local restore = false
   for _, pos in ipairs({ first, last }) do
-    local line = vim.fn.getline(pos[2])
-    if pos[3] > #line + 1 or (pos[4] > 0 and not tab_width(pos, line)) then
+    local line, col = vim.fn.getline(pos[2]), pos[3]
+    local byte = line:sub(col, col)
+    if col > #line + 1 or byte:match('[\128-\191]') then
       return nil
     end
-    if line:sub(pos[3], pos[3]) == '\t' then
+    if byte ~= '\t' and byte ~= '' and pos[4] > 0 then
+      local char = vim.fn.strcharpart(line:sub(col), 0, 1)
+      if pos[4] >= vim.fn.strwidth(char) then
+        return nil
+      end
+    end
+    if byte == '\t' or (pos == last and col > 1 and line:sub(col - 1, col - 1) == '\t') then
       restore = true
     end
   end
@@ -285,22 +291,37 @@ local function capture_saved_span(bufnr, first, last)
   end
 
   local winid, view = vim.api.nvim_get_current_win(), vim.fn.winsaveview()
+  local changedtick = vim.b[bufnr].changedtick
   local function same_window()
     return vim.api.nvim_get_current_win() == winid and vim.api.nvim_get_current_buf() == bufnr
+  end
+  local function same_position(saved, active)
+    local row, col = saved[2], saved[3]
+    return row == active[2]
+      and col == active[3]
+      and (saved[4] == active[4] or vim.fn.getline(row):sub(col, col) ~= '\t')
   end
 
   -- ModeChanged can enable or disable virtual editing while Visual is active.
   vim.cmd('silent keepjumps normal! gv')
+  if same_window() and vim.fn.mode() == 's' then
+    vim.cmd('silent keepjumps normal! \7')
+  end
   if not same_window() or vim.fn.mode() ~= 'v' then
     return nil
   end
   local start, finish = span_positions('v')
   local selection
-  if vim.deep_equal(first, start) and vim.deep_equal(last, finish) then
+  if same_position(first, start) and same_position(last, finish) then
     selection = capture_span(bufnr, first, last)
   end
   vim.cmd('silent keepjumps normal! \27')
   if same_window() then
+    -- gv can clamp a saved tab offset. Keep the original marks on retry.
+    if not selection and vim.b[bufnr].changedtick == changedtick then
+      vim.fn.setpos("'<", first)
+      vim.fn.setpos("'>", last)
+    end
     vim.fn.winrestview(view)
   end
   return selection
