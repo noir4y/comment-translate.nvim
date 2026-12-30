@@ -114,6 +114,8 @@ disable a mapping, see `:help comment-translate-keymaps`.
   buffer's filetype stops its pending batch. Use `:CommentTranslateUpdate`
   to translate comments detected under the new filetype.
 - Visual replacement sends the selection independently of the target settings.
+  If a characterwise selection splits a tab, the plugin sends the selected
+  cells as spaces and preserves the remaining cells as spaces.
   A block selection sends only the rectangle. If you edit the buffer before
   the result arrives, the plugin skips replacement. If an LLM reports that
   it hit its output limit, the plugin leaves your text unchanged and skips
@@ -127,7 +129,7 @@ If you clear the filetype, the plugin can skip targets when a retained
 parser and regular expressions disagree.
 Ambiguous or incomplete embedded code can also prevent translation.
 See `:help comment-translate-parsing` for language-specific limits and
-`:help comment-translate-selection` for block replacement behavior.
+`:help comment-translate-selection` for Visual replacement behavior.
 
 ### Reconfiguring translation
 
