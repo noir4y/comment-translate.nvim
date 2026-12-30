@@ -82,6 +82,20 @@ describe('config', function()
       assert.is_not_nil(config.config.immersive)
     end)
 
+    it('rejects true for each keymap and preserves custom and disabled mappings', function()
+      local keymaps = { hover = '<F8>', hover_manual = false, replace = '<F9>', toggle = false }
+      config.setup({ target_language = 'ja', keymaps = keymaps })
+      assert.same(keymaps, config.get().keymaps)
+
+      for name in pairs(keymaps) do
+        local ok, err = pcall(config.setup, { target_language = 'fr', keymaps = { [name] = true } })
+        assert.is_false(ok)
+        assert.matches('keymaps%.' .. name, err)
+        assert.equals('ja', config.get().target_language)
+        assert.same(keymaps, config.get().keymaps)
+      end
+    end)
+
     it('reports unsupported destinations without echoing or rewriting the value', function()
       local notices = {}
       vim.notify = function(message)

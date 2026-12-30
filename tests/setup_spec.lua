@@ -439,6 +439,20 @@ describe('translation work across setup', function()
       assert.is_not_nil(hover.winid())
     end)
 
+    it('keeps a pending hover and skips new mappings when a keymap is invalid', function()
+      local settings = ollama(false)
+      settings.target_language = 'ja'
+      plugin.setup(settings)
+      vim.cmd.CommentTranslateHover()
+      expect_llm(1, 'http://localhost:11434/api/chat')
+      assert.has_error(function()
+        plugin.setup({ keymaps = { hover = '<F11>', hover_manual = true } })
+      end)
+      finish(1)
+      assert.is_not_nil(hover.winid())
+      assert.equals('', vim.fn.maparg('<F11>', 'n'))
+    end)
+
     for name, mode in pairs({
       ['resumes manual hover after a rejected setup'] = 'manual',
       ['resumes the batch after a rejected setup'] = 'immersive',
