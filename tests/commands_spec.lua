@@ -492,6 +492,24 @@ describe('visual selection replacement', function()
     end)
   end
 
+  it('should exclude the wrap prefix from both adjacent tabs', function()
+    local columns, showbreak = vim.o.columns, vim.wo.showbreak
+    vim.o.columns = 80
+    vim.wo.showbreak = '>>'
+    vim.o.virtualedit = 'all'
+    local prefix = string.rep('x', 72)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { prefix .. '\t\tBC' })
+    keys('gg074lv11l')
+    local expected_source = native_source()
+    commands.replace_selection()
+    vim.wo.showbreak = showbreak
+    vim.o.columns = columns
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == expected_source)
+    callback('T')
+    assert.is_true(lines()[1] == prefix .. '  T  BC')
+  end)
+
   for _, selection in ipairs({ 'inclusive', 'exclusive' }) do
     for _, motion in ipairs({ 'gg02lv10l', 'gg012lv10h' }) do
       it('should preserve both split tabs for ' .. selection .. ' ' .. motion, function()
