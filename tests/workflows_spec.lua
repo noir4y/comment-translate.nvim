@@ -1199,6 +1199,24 @@ describe('public translation workflows', function()
     idle()
   end)
 
+  it('skips a selection changed while leaving Visual mode', function()
+    configure({ targets = { comment = false, string = false } })
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'A\tB' })
+    api.nvim_create_autocmd('ModeChanged', {
+      pattern = 'v:n',
+      once = true,
+      callback = function()
+        api.nvim_buf_set_lines(buf, 0, -1, false, { 'changed' })
+      end,
+    })
+    keys('gg0vl<Leader>tr')
+    vim.wo.virtualedit = saved
+    idle()
+    assert.is_true(api.nvim_get_current_line() == 'changed')
+  end)
+
   it('sends only selected tab cells and preserves a later edit', function()
     configure({ targets = { comment = false, string = false } })
     local saved = vim.wo.virtualedit

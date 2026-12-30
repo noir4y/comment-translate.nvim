@@ -346,6 +346,20 @@ describe('visual selection replacement', function()
       expected = { 'T      B' },
     },
     {
+      name = 'virtual editing enabled after none',
+      input = { 'A\tB' },
+      virtualedit = 'none,all',
+      keys = 'gg0vl',
+      expected = { 'T      B' },
+    },
+    {
+      name = 'a full tab followed by a combining mark',
+      input = { 'A\t́B' },
+      virtualedit = 'all',
+      keys = 'gg0v7l',
+      expected = { vim.fn.has('nvim-0.11') == 1 and 'T́B' or 'TB' },
+    },
+    {
       name = 'a trailing tab without virtual editing',
       input = { 'A\tB' },
       keys = 'gg0vl',
@@ -491,6 +505,25 @@ describe('visual selection replacement', function()
       assert.is_true(vim.deep_equal(lines(), case.expected))
     end)
   end
+
+  it('should capture the tab before leaving Visual mode changes virtualedit', function()
+    vim.o.virtualedit = 'all'
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'A\tB' })
+    keys('gg0vl')
+    local expected_source = native_source()
+    vim.api.nvim_create_autocmd('ModeChanged', {
+      pattern = 'v:n',
+      once = true,
+      callback = function()
+        vim.o.virtualedit = 'none'
+      end,
+    })
+    keys(',tr')
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == expected_source)
+    callback('T')
+    assert.is_true(lines()[1] == 'T      B')
+  end)
 
   it('should exclude the wrap prefix from both adjacent tabs', function()
     local columns, showbreak = vim.o.columns, vim.wo.showbreak
