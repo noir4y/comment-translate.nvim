@@ -114,6 +114,9 @@ disable a mapping, see `:help comment-translate-keymaps`.
   buffer's filetype stops its pending batch. Use `:CommentTranslateUpdate`
   to translate comments detected under the new filetype.
 - Visual replacement sends the selection independently of the target settings.
+  If a characterwise selection splits a tab, the plugin treats the selected
+  cells as spaces and keeps the remaining cells as spaces. If you select
+  only whitespace, replacement removes it without an HTTP request.
   A block selection sends only the rectangle. If you edit the buffer before
   the result arrives, the plugin skips replacement. If an LLM reports that
   it hit its output limit, the plugin leaves your text unchanged and skips
@@ -127,7 +130,7 @@ If you clear the filetype, the plugin can skip targets when a retained
 parser and regular expressions disagree.
 Ambiguous or incomplete embedded code can also prevent translation.
 See `:help comment-translate-parsing` for language-specific limits and
-`:help comment-translate-selection` for block replacement behavior.
+`:help comment-translate-selection` for Visual replacement behavior.
 
 ### Reconfiguring translation
 
@@ -235,7 +238,7 @@ difference from a historical fixture can give a local exit code of 1 without
 failing CI. A continuing failure worsens if it gains a failure reason, makes
 extra attempts or requests, or changes one incorrect body to another.
 
-CI also checks the [current PHP hover rules](doc/comment-translate.txt#L401-L412).
+CI also checks the [current PHP hover rules](doc/comment-translate.txt#L410-L421).
 Any attempt or fake HTTP request for an excluded HTML attribute fails the
 job, even if it satisfies a historical expectation. Review each increase
 in fake HTTP requests, including a verified comment after a button.

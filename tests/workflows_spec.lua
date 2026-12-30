@@ -1199,6 +1199,119 @@ describe('public translation workflows', function()
     idle()
   end)
 
+  it('skips a selection changed while leaving Visual mode', function()
+    configure({ targets = { comment = false, string = false } })
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'A\tB' })
+    api.nvim_create_autocmd('ModeChanged', {
+      pattern = 'v:n',
+      once = true,
+      callback = function()
+        api.nvim_buf_set_lines(buf, 0, -1, false, { 'changed' })
+      end,
+    })
+    keys('gg0vl<Leader>tr')
+    vim.wo.virtualedit = saved
+    idle()
+    assert.is_true(api.nvim_get_current_line() == 'changed')
+  end)
+
+  it('skips a tab split by a wrap prefix', function()
+    configure()
+    local columns, showbreak, virtualedit = vim.o.columns, vim.wo.showbreak, vim.wo.virtualedit
+    vim.o.columns, vim.wo.showbreak, vim.wo.virtualedit = 78, '>>', 'all'
+    vim.bo[buf].tabstop = 8
+    local line = string.rep('x', 72) .. '\tB'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { line })
+    keys('gg0v72l<Leader>tr')
+    vim.o.columns, vim.wo.showbreak, vim.wo.virtualedit = columns, showbreak, virtualedit
+    idle()
+    assert.is_true(api.nvim_get_current_line() == line)
+  end)
+
+  it('rejects saved tab marks inside the UTF-8 replacement', function()
+    configure()
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    vim.bo[buf].tabstop = 8
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '\tABC' })
+    keys('gg02lv8l<Leader>tr')
+    finish('      ABC', '日')
+    vim.cmd.CommentTranslateReplace()
+    vim.wo.virtualedit = saved
+    idle()
+    assert.is_true(api.nvim_get_current_line() == '  日')
+  end)
+
+  it('keeps an invalid tab offset unchanged across retries', function()
+    configure()
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    vim.bo[buf].tabstop = 8
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '\tABC' })
+    keys('gg08lv4h<Esc>')
+    local group = api.nvim_create_augroup('CommentTranslateTestTabstop', {})
+    for event, value in pairs({ ['*:v'] = 2, ['v:*'] = 8 }) do
+      api.nvim_create_autocmd('ModeChanged', {
+        group = group,
+        pattern = event,
+        command = 'setlocal tabstop=' .. value,
+      })
+    end
+    vim.cmd.CommentTranslateReplace()
+    vim.cmd.CommentTranslateReplace()
+    api.nvim_del_augroup_by_id(group)
+    vim.wo.virtualedit = saved
+    idle()
+    assert.equals(4, vim.fn.getpos("'<")[4])
+    assert.is_true(api.nvim_get_current_line() == '\tABC')
+  end)
+
+  it('removes only selected whitespace without an HTTP request', function()
+    configure()
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    vim.bo[buf].tabstop = 8
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '\tB' })
+    keys('gg02lvl<Leader>tr')
+    vim.wo.virtualedit = saved
+    flush()
+    assert.equals(1, #attempts)
+    assert.is_true(attempts[1] == '  ')
+    assert.equals(0, #jobs)
+    assert.is_true(api.nvim_get_current_line() == '      B')
+  end)
+
+  it('sends only selected tab cells and preserves a later edit', function()
+    configure({ targets = { comment = false, string = false } })
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '\tABC' })
+    vim.bo[buf].tabstop = 8
+    keys('gg04lv4l<Esc>')
+    vim.bo[buf].tabstop = 2
+    vim.cmd.CommentTranslateReplace()
+    vim.cmd.CommentTranslateReplace()
+    vim.wo.virtualedit = saved
+    idle()
+    assert.is_true(api.nvim_get_current_line() == '\tABC')
+
+    vim.bo[buf].tabstop = 8
+    for _, edit in ipairs({ false, true }) do
+      api.nvim_buf_set_lines(buf, 0, -1, false, { '\tABC' })
+      vim.wo.virtualedit = 'all'
+      keys('gg02lv6l<Leader>tr')
+      vim.wo.virtualedit = saved
+      if edit then
+        api.nvim_buf_set_lines(buf, 0, -1, false, { 'changed' })
+      end
+      finish('      A', 'X')
+      assert.is_true(api.nvim_get_current_line() == (edit and 'changed' or '  XBC'))
+      idle()
+    end
+  end)
+
   for _, case in ipairs({
     {
       mode = 'characters',

@@ -164,48 +164,180 @@ function M.toggle_auto_hover()
   end
 end
 
----@return number bufnr
----@return number start_line (0-based)
----@return number start_col (0-based)
----@return number end_line (0-based)
----@return number end_col (exclusive, 0-based)
----@return boolean success
-local function get_visual_selection_range()
-  local bufnr = vim.api.nvim_get_current_buf()
-  local mode = vim.fn.mode()
+local function tab_width(pos, line)
+  local row, col = pos[2], pos[3]
+  if line:sub(col, col) ~= '\t' then
+    return 0
+  end
+  -- Without virtual editing the cursor covers the entire tab.
+  local cells = vim.fn.virtcol({ row, col }, 1)
+  if cells[1] ~= cells[2] then
+    return pos[4] <= cells[2] - cells[1] and 0 or nil
+  end
+  -- A wrap prefix inside the tab cannot be distinguished from selected cells.
+  if vim.wo.wrap and (vim.o.showbreak ~= '' or vim.wo.breakindent) then
+    local right = vim.fn.win_screenpos(0)[2] + vim.fn.winwidth(0) - 1
+    local endcol = vim.fn.screenpos(0, row, col).endcol
+    if endcol == 0 or endcol > right then
+      return nil
+    end
+  end
+  local start = cells[1]
+  local bytes = vim.fn.byteidx(line:sub(col), 1)
+  local past = vim.fn.virtcol({ row, col + bytes }, 1)[1]
+  -- A wrap prefix or padding before a wide character belongs to the next byte.
+  while past > start and vim.fn.virtcol2col(0, row, past - 1) > col do
+    past = past - 1
+  end
+  if pos[4] >= past - start then
+    return nil
+  end
+  return past - start, bytes
+end
 
-  if mode:match('[vV\22]') then
-    vim.cmd('normal! \27')
+local function span_positions(mode)
+  if mode ~= 'v' then
+    return vim.fn.getpos("'<"), vim.fn.getpos("'>")
+  end
+  local first, last = vim.fn.getpos('v'), vim.fn.getpos('.')
+  for i = 2, 4 do
+    if first[i] > last[i] then
+      return last, first
+    elseif first[i] < last[i] then
+      break
+    end
+  end
+  return first, last
+end
+
+local function capture_span(bufnr, first, last)
+  if first[2] == 0 or last[2] == 0 then
+    return nil
+  end
+  local start_line, start_col, left_pad = first[2] - 1, first[3] - 1, first[4]
+  local end_line, end_col, offset = last[2] - 1, last[3] - 1, last[4]
+  local same_byte = start_line == end_line and start_col == end_col
+  local line = vim.fn.getline(last[2])
+  local start_width, start_bytes
+  if left_pad > 0 then
+    start_width, start_bytes = tab_width(first, vim.fn.getline(first[2]))
+    if start_width == 0 then
+      left_pad = 0
+    elseif not start_width or start_bytes ~= 1 then
+      return nil
+    end
+  end
+  local end_width, end_bytes = tab_width(last, line)
+  if not end_width then
+    return nil
+  elseif end_width == 0 then
+    offset = 0
+  end
+  local include = vim.o.selection ~= 'exclusive' or (same_byte and left_pad == offset)
+
+  local past, right_pad = math.min(end_col, #line), 0
+  local covered = offset + (include and 1 or 0)
+  if end_width > 0 and covered > 0 then
+    past = end_col + end_bytes
+    right_pad = end_width - covered
+    if right_pad > 0 and end_bytes ~= 1 then
+      return nil
+    end
+  elseif include and end_col < #line then
+    -- Include the entire final character and its composing characters.
+    past = end_col + vim.fn.byteidx(line:sub(end_col + 1), 1)
   end
 
-  local start_pos = vim.api.nvim_buf_get_mark(bufnr, '<')
-  local end_pos = vim.api.nvim_buf_get_mark(bufnr, '>')
+  local lines = vim.api.nvim_buf_get_text(bufnr, start_line, start_col, end_line, past, {})
+  -- Expand only split tabs. Both marks can refer to the same byte.
+  if left_pad > 0 then
+    lines[1] = string.rep(' ', start_width) .. lines[1]:sub(2)
+  end
+  if right_pad > 0 and not (same_byte and left_pad > 0) then
+    lines[#lines] = lines[#lines]:sub(1, -2) .. string.rep(' ', end_width)
+  end
+  local text = table.concat(lines, '\n')
+  return {
+    start_line = start_line,
+    start_col = start_col,
+    end_line = end_line,
+    end_col = past,
+    left_pad = left_pad,
+    right_pad = right_pad,
+    text = text:sub(left_pad + 1, #text - right_pad),
+  }
+end
 
-  local start_line = start_pos[1] - 1
-  local start_col = start_pos[2]
-  local end_line = end_pos[1] - 1
-  local end_col = end_pos[2]
-
-  if start_line < 0 or end_line < 0 then
-    return bufnr, 0, 0, 0, 0, false
+local function capture_saved_span(bufnr, first, last)
+  local restore = false
+  for _, pos in ipairs({ first, last }) do
+    local line, col = vim.fn.getline(pos[2]), pos[3]
+    local byte = line:sub(col, col)
+    if col > #line + 1 or byte:match('[\128-\191]') then
+      return nil
+    end
+    if byte ~= '\t' and byte ~= '' and pos[4] > 0 then
+      local char = vim.fn.strcharpart(line:sub(col), 0, 1)
+      if pos[4] >= vim.fn.strwidth(char) then
+        return nil
+      end
+    end
+    if byte == '\t' or (pos == last and col > 1 and line:sub(col - 1, col - 1) == '\t') then
+      restore = true
+    end
+  end
+  if not restore then
+    return capture_span(bufnr, first, last)
   end
 
-  if start_line > end_line or (start_line == end_line and start_col > end_col) then
-    start_line, end_line = end_line, start_line
-    start_col, end_col = end_col, start_col
+  local winid, view = vim.api.nvim_get_current_win(), vim.fn.winsaveview()
+  local changedtick = vim.b[bufnr].changedtick
+  local function same_window()
+    return vim.api.nvim_get_current_win() == winid and vim.api.nvim_get_current_buf() == bufnr
+  end
+  local function same_position(saved, active)
+    local row, col = saved[2], saved[3]
+    return row == active[2]
+      and col == active[3]
+      and (saved[4] == active[4] or vim.fn.getline(row):sub(col, col) ~= '\t')
   end
 
-  local end_line_content = vim.api.nvim_buf_get_lines(bufnr, end_line, end_line + 1, false)[1] or ''
-  local end_col_excl = math.min(end_col, #end_line_content)
-  local same_position = start_line == end_line and start_col == end_col
-  if end_col < #end_line_content and (vim.o.selection ~= 'exclusive' or same_position) then
-    -- Visual marks point to the first byte; include the whole final character,
-    -- including composing characters. Even exclusive selections include one
-    -- character when both endpoints are the same.
-    end_col_excl = end_col + vim.fn.byteidx(end_line_content:sub(end_col + 1), 1)
+  -- ModeChanged can enable or disable virtual editing while Visual is active.
+  vim.cmd('silent keepjumps normal! gv')
+  if same_window() and vim.fn.mode() == 's' then
+    vim.cmd('silent keepjumps normal! \7')
   end
+  if not same_window() or vim.fn.mode() ~= 'v' then
+    return nil
+  end
+  local start, finish = span_positions('v')
+  local selection
+  if same_position(first, start) and same_position(last, finish) then
+    selection = capture_span(bufnr, first, last)
+  end
+  vim.cmd('silent keepjumps normal! \27')
+  if same_window() then
+    -- gv can clamp a saved tab offset. Keep the original marks on retry.
+    if not selection and vim.b[bufnr].changedtick == changedtick then
+      vim.fn.setpos("'<", first)
+      vim.fn.setpos("'>", last)
+    end
+    vim.fn.winrestview(view)
+  end
+  return selection
+end
 
-  return bufnr, start_line, start_col, end_line, end_col_excl, true
+local function replace_span(bufnr, span, lines)
+  lines[1] = string.rep(' ', span.left_pad) .. lines[1]
+  lines[#lines] = lines[#lines] .. string.rep(' ', span.right_pad)
+  vim.api.nvim_buf_set_text(
+    bufnr,
+    span.start_line,
+    span.start_col,
+    span.end_line,
+    span.end_col,
+    lines
+  )
 end
 
 function M.replace_selection()
@@ -215,42 +347,47 @@ function M.replace_selection()
   local settings = config.config
   local mode = vim.fn.mode()
   local visual_mode = mode:match('[vV\22]') and mode or vim.fn.visualmode()
-  local bufnr, start_line, start_col, end_line, end_col_excl
-  local block, block_selection, text
+  local bufnr = vim.api.nvim_get_current_buf()
+  local changedtick = vim.b[bufnr].changedtick
+  local block, selection
   if visual_mode == '\22' then
-    bufnr = vim.api.nvim_get_current_buf()
     block = require('comment-translate.selection.block')
-    block_selection = block.capture()
-    if not block_selection then
-      vim.notify('No text selected', vim.log.levels.WARN)
-      return
-    end
-    text = block_selection.text
+    selection = block.capture()
   else
-    local success
-    bufnr, start_line, start_col, end_line, end_col_excl, success = get_visual_selection_range()
-    if not success then
-      vim.notify('No text selected', vim.log.levels.WARN)
-      return
+    if mode == 'V' then
+      vim.cmd('normal! \27')
+      if vim.api.nvim_get_current_buf() ~= bufnr then
+        return
+      end
     end
-    local lines =
-      vim.api.nvim_buf_get_text(bufnr, start_line, start_col, end_line, end_col_excl, {})
-    if #lines == 0 then
-      vim.notify('No text selected', vim.log.levels.WARN)
-      return
+    local first, last = span_positions(mode)
+    if visual_mode == 'v' and mode ~= 'v' then
+      selection = capture_saved_span(bufnr, first, last)
+    else
+      selection = capture_span(bufnr, first, last)
     end
-    text = table.concat(lines, '\n')
+    if mode == 'v' then
+      -- ModeChanged can change how the selected tab cells are displayed.
+      vim.cmd('normal! \27')
+    end
   end
 
-  if settings ~= config.config then
+  if
+    settings ~= config.config
+    or vim.api.nvim_get_current_buf() ~= bufnr
+    or vim.b[bufnr].changedtick ~= changedtick
+  then
     return
   end
+  if not selection then
+    vim.notify('No text selected', vim.log.levels.WARN)
+    return
+  end
+  local text = selection.text
   if not text or text == '' then
     vim.notify('Selected text is empty', vim.log.levels.WARN)
     return
   end
-
-  local changedtick = vim.b[bufnr].changedtick
 
   translate.translate(text, nil, nil, function(result)
     if settings ~= config.config then
@@ -276,10 +413,10 @@ function M.replace_selection()
     end
 
     local result_lines = vim.split(result, '\n', { plain = true })
-    if block_selection then
-      block.replace(bufnr, block_selection, result_lines)
+    if block then
+      block.replace(bufnr, selection, result_lines)
     else
-      vim.api.nvim_buf_set_text(bufnr, start_line, start_col, end_line, end_col_excl, result_lines)
+      replace_span(bufnr, selection, result_lines)
     end
 
     vim.notify('Replaced with translation', vim.log.levels.INFO)

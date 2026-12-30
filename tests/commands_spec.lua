@@ -332,6 +332,87 @@ describe('visual selection replacement', function()
 
   local characterwise_cases = {
     {
+      name = 'an exclusive word ending before a wide character after a tab',
+      input = { 'A\t日C' },
+      virtualedit = 'all',
+      selection = 'exclusive',
+      keys = 'gg0vaw',
+      source = 'A\t',
+      expected = { 'T日C' },
+    },
+    {
+      name = 'the end of a shorter line with virtual editing',
+      input = { 'abc', 'd' },
+      virtualedit = 'all',
+      keys = 'gg02lvj',
+      source = 'c\nd',
+      expected = { 'abT' },
+    },
+    {
+      name = 'a tab after switching from block to characterwise mode',
+      input = { '\tB' },
+      virtualedit = 'block',
+      keys = 'gg0<C-v>2lvl',
+      expected = { 'T' },
+    },
+    {
+      name = 'a partial tab before a multibyte character',
+      input = { '\t日X' },
+      virtualedit = 'all',
+      keys = 'gg02lv6l',
+      expected = { '  TX' },
+    },
+    {
+      name = 'the first cell of a trailing tab',
+      input = { 'A\tB' },
+      virtualedit = 'all',
+      keys = 'gg0vl',
+      expected = { 'T      B' },
+    },
+    {
+      name = 'virtual editing enabled after none',
+      input = { 'A\tB' },
+      virtualedit = 'none,all',
+      keys = 'gg0vl',
+      expected = { 'T      B' },
+    },
+    {
+      name = 'a full tab followed by a combining mark',
+      input = { 'A\t́B' },
+      virtualedit = 'all',
+      keys = 'gg0v7l',
+      expected = { vim.fn.has('nvim-0.11') == 1 and 'T́B' or 'TB' },
+    },
+    {
+      name = 'a trailing tab without virtual editing',
+      input = { 'A\tB' },
+      keys = 'gg0vl',
+      expected = { 'TB' },
+    },
+    {
+      name = 'an exclusive selection within one tab',
+      input = { '\tB' },
+      virtualedit = 'all',
+      selection = 'exclusive',
+      keys = 'gg04lv2h',
+      expected = { '  T    B' },
+    },
+    {
+      name = 'a full tab with virtual editing',
+      input = { '\tAB' },
+      virtualedit = 'all',
+      keys = 'gg0v8l',
+      expected = { 'TB' },
+    },
+    {
+      name = 'split tabs on different lines',
+      input = { '\tX', '\tY' },
+      virtualedit = 'all',
+      vartabstop = '4,6',
+      keys = 'gg02lvj02l',
+      expected = { '  T Y' },
+    },
+    {
       name = 'Japanese at the end of a line',
       input = { 'こんにちは', '', '世界' },
       keys = 'gg0v4l',
@@ -435,6 +516,8 @@ describe('visual selection replacement', function()
   for _, case in ipairs(characterwise_cases) do
     it('should preserve character boundaries for ' .. case.name, function()
       vim.o.selection = case.selection or 'inclusive'
+      vim.o.virtualedit = case.virtualedit or ''
+      vim.bo[bufnr].vartabstop = case.vartabstop or ''
       vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, case.input)
       keys(case.keys)
       assert.equals('v', vim.fn.mode())
@@ -447,7 +530,116 @@ describe('visual selection replacement', function()
     end)
   end
 
+  it('should capture the tab before leaving Visual mode changes virtualedit', function()
+    vim.o.virtualedit = 'all'
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'A\tB' })
+    keys('gg0vl')
+    local expected_source = native_source()
+    vim.api.nvim_create_autocmd('ModeChanged', {
+      pattern = 'v:n',
+      once = true,
+      callback = function()
+        vim.o.virtualedit = 'none'
+      end,
+    })
+    keys(',tr')
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == expected_source)
+    callback('T')
+    assert.is_true(lines()[1] == 'T      B')
+  end)
+
+  it('should use Visual tab settings when the command restores a selection', function()
+    vim.o.virtualedit = 'all'
+    local group = vim.api.nvim_create_augroup('CommentTranslateTestVisual', {})
+    for event, value in pairs({ ['*:v'] = 'none', ['v:*'] = 'all' }) do
+      vim.api.nvim_create_autocmd('ModeChanged', {
+        group = group,
+        pattern = event,
+        command = 'setlocal virtualedit=' .. value,
+      })
+    end
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'A\tB', 'footer' })
+    keys('gg0vl<Esc>j0')
+    vim.cmd.CommentTranslateReplace()
+    vim.api.nvim_del_augroup_by_id(group)
+    assert.equals(2, vim.fn.line('.'))
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == 'A\t')
+    callback('T')
+    assert.is_true(lines()[1] == 'TB')
+  end)
+
+  it('should use the Visual word boundary just after a saved tab', function()
+    vim.o.virtualedit = 'all'
+    local group = vim.api.nvim_create_augroup('CommentTranslateTestWord', {})
+    for event, value in pairs({ ['*:v'] = 'exclusive', ['v:*'] = 'inclusive' }) do
+      vim.api.nvim_create_autocmd('ModeChanged', {
+        group = group,
+        pattern = event,
+        command = 'set selection=' .. value,
+      })
+    end
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'A\t日C' })
+    keys('gg0vaw<Esc>')
+    vim.cmd.CommentTranslateReplace()
+    vim.api.nvim_del_augroup_by_id(group)
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == 'A\t')
+    callback('T')
+    assert.is_true(lines()[1] == 'T日C')
+  end)
+
+  it('should leave Select mode before the next macro motion', function()
+    vim.o.virtualedit = 'all'
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { '\tABC', 'footer' })
+    keys('gg02lv6l<Esc>')
+    local saved = vim.o.selectmode
+    vim.o.selectmode = 'cmd'
+    keys(':CommentTranslateReplace<CR>j')
+    vim.o.selectmode = saved
+    assert.equals('n', vim.fn.mode())
+    assert.equals(2, vim.fn.line('.'))
+    assert.is_true(calls[1] == '      A')
+    callback('T')
+    assert.is_true(vim.deep_equal(lines(), { '  TBC', 'footer' }))
+  end)
+
+  it('should exclude the wrap prefix from both adjacent tabs', function()
+    local columns, showbreak = vim.o.columns, vim.wo.showbreak
+    vim.o.columns = 80
+    vim.wo.showbreak = '>>'
+    vim.o.virtualedit = 'all'
+    local prefix = string.rep('x', 72)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { prefix .. '\t\tBC' })
+    keys('gg074lv11l')
+    local expected_source = native_source()
+    commands.replace_selection()
+    vim.wo.showbreak = showbreak
+    vim.o.columns = columns
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == expected_source)
+    callback('T')
+    assert.is_true(lines()[1] == prefix .. '  T  BC')
+  end)
+
   for _, selection in ipairs({ 'inclusive', 'exclusive' }) do
+    for _, motion in ipairs({ 'gg02lv10l', 'gg012lv10h' }) do
+      it('should preserve both split tabs for ' .. selection .. ' ' .. motion, function()
+        vim.o.virtualedit = 'all'
+        vim.o.selection = selection
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { '\tA\tB' })
+        keys(motion)
+        local expected_source = native_source()
+        keys(':<C-u>CommentTranslateReplace<CR>')
+        assert.equals(1, #calls)
+        assert.is_true(calls[1] == expected_source)
+        callback('X\nY')
+        local last = selection == 'inclusive' and 'Y   B' or 'Y    B'
+        assert.is_true(vim.deep_equal(lines(), { '  X', last }))
+      end)
+    end
+
     for _, route in ipairs({ 'function', 'mapping', 'ex', 'previous selection' }) do
       it('should replace ' .. selection .. ' Japanese text through ' .. route, function()
         vim.o.selection = selection
