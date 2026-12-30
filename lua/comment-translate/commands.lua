@@ -169,24 +169,38 @@ local function tab_width(pos, line)
   if line:sub(col, col) ~= '\t' then
     return 0
   end
-  local start = vim.fn.virtcol({ row, col }, 1)[1]
-  local past = vim.fn.virtcol({ row, col + 1 }, 1)[1]
+  -- Without virtual editing the cursor covers the entire tab.
+  local cells = vim.fn.virtcol({ row, col }, 1)
+  if cells[1] ~= cells[2] then
+    return 0
+  end
+  local start = cells[1]
+  local bytes = vim.fn.byteidx(line:sub(col), 1)
+  local past = vim.fn.virtcol({ row, col + bytes }, 1)[1]
   -- A wrap prefix or padding before a wide character belongs to the next byte.
   while past > start and vim.fn.virtcol2col(0, row, past - 1) > col do
     past = past - 1
   end
-  return past - start
+  return past - start, bytes
 end
 
-local function capture_span(bufnr, visual_mode)
-  if vim.fn.mode():match('[vV]') then
-    vim.cmd('normal! \27')
+local function span_positions(mode)
+  if mode ~= 'v' then
+    return vim.fn.getpos("'<"), vim.fn.getpos("'>")
   end
-  if vim.api.nvim_get_current_buf() ~= bufnr then
-    return nil
+  local first, last = vim.fn.getpos('v'), vim.fn.getpos('.')
+  for i = 2, 4 do
+    if first[i] > last[i] then
+      return last, first
+    elseif first[i] < last[i] then
+      break
+    end
   end
+  return first, last
+end
 
-  local first, last = vim.fn.getpos("'<"), vim.fn.getpos("'>")
+local function capture_span(bufnr, mode)
+  local first, last = span_positions(mode)
   if first[2] == 0 or last[2] == 0 then
     return nil
   end
@@ -195,20 +209,26 @@ local function capture_span(bufnr, visual_mode)
   local same_byte = start_line == end_line and start_col == end_col
   local include = vim.o.selection ~= 'exclusive' or (same_byte and left_pad == offset)
   local line = vim.fn.getline(last[2])
-  local start_width, end_width = 0, 0
-  if visual_mode == 'v' and vim.o.virtualedit == 'all' then
-    start_width = left_pad > 0 and tab_width(first, vim.fn.getline(first[2])) or 0
-    end_width = tab_width(last, line)
+  local start_width, start_bytes
+  if left_pad > 0 then
+    start_width, start_bytes = tab_width(first, vim.fn.getline(first[2]))
+    if left_pad >= start_width or start_bytes ~= 1 then
+      return nil
+    end
   end
-  if (left_pad > 0 and left_pad >= start_width) or (offset > 0 and offset >= end_width) then
+  local end_width, end_bytes = tab_width(last, line)
+  if offset > 0 and offset >= end_width then
     return nil
   end
 
   local past, right_pad = math.min(end_col, #line), 0
   local covered = offset + (include and 1 or 0)
   if end_width > 0 and covered > 0 then
-    past = end_col + 1
+    past = end_col + end_bytes
     right_pad = end_width - covered
+    if right_pad > 0 and end_bytes ~= 1 then
+      return nil
+    end
   elseif include and end_col < #line then
     -- Include the entire final character and its composing characters.
     past = end_col + vim.fn.byteidx(line:sub(end_col + 1), 1)
@@ -255,15 +275,30 @@ function M.replace_selection()
   local mode = vim.fn.mode()
   local visual_mode = mode:match('[vV\22]') and mode or vim.fn.visualmode()
   local bufnr = vim.api.nvim_get_current_buf()
+  local changedtick = vim.b[bufnr].changedtick
   local block, selection
   if visual_mode == '\22' then
     block = require('comment-translate.selection.block')
     selection = block.capture()
   else
-    selection = capture_span(bufnr, visual_mode)
+    if mode == 'V' then
+      vim.cmd('normal! \27')
+      if vim.api.nvim_get_current_buf() ~= bufnr then
+        return
+      end
+    end
+    selection = capture_span(bufnr, mode)
+    if mode == 'v' then
+      -- ModeChanged can change how the selected tab cells are displayed.
+      vim.cmd('normal! \27')
+    end
   end
 
-  if settings ~= config.config then
+  if
+    settings ~= config.config
+    or vim.api.nvim_get_current_buf() ~= bufnr
+    or vim.b[bufnr].changedtick ~= changedtick
+  then
     return
   end
   if not selection then
@@ -275,8 +310,6 @@ function M.replace_selection()
     vim.notify('Selected text is empty', vim.log.levels.WARN)
     return
   end
-
-  local changedtick = vim.b[bufnr].changedtick
 
   translate.translate(text, nil, nil, function(result)
     if settings ~= config.config then

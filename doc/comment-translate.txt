@@ -266,8 +266,8 @@ translation can still replace several lines with one.
   plugin sends the selected cells as spaces and preserves unselected cells
   as spaces. A fully selected tab stays a tab in the request. An exclusive
   yank that ends just after a tab can differ on Neovim 0.10 or with
-  |'linebreak'| enabled. If a saved offset no longer fits the tab, the
-  plugin skips the request and the edit.
+  |'linebreak'| enabled. The plugin skips the request and edit if a saved
+  offset is invalid or splitting a tab would separate a combining mark.
 - Linewise (V) replaces the selected lines.
 - Visual Block (CTRL-V) sends the selected rectangle in a single request.
   Each result line replaces the selected part of its row. Shorter results
