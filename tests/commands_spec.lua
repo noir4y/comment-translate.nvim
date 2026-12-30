@@ -332,6 +332,21 @@ describe('visual selection replacement', function()
 
   local characterwise_cases = {
     {
+      name = 'the end of a shorter line with virtual editing',
+      input = { 'abc', 'd' },
+      virtualedit = 'all',
+      keys = 'gg02lvj',
+      source = 'c\nd',
+      expected = { 'abT' },
+    },
+    {
+      name = 'a tab after switching from block to characterwise mode',
+      input = { '\tB' },
+      virtualedit = 'block',
+      keys = 'gg0<C-v>2lvl',
+      expected = { 'T' },
+    },
+    {
       name = 'a partial tab before a multibyte character',
       input = { '\t日X' },
       virtualedit = 'all',
@@ -523,6 +538,27 @@ describe('visual selection replacement', function()
     assert.is_true(calls[1] == expected_source)
     callback('T')
     assert.is_true(lines()[1] == 'T      B')
+  end)
+
+  it('should use Visual tab settings when the command restores a selection', function()
+    vim.o.virtualedit = 'all'
+    local group = vim.api.nvim_create_augroup('CommentTranslateTestVisual', {})
+    for event, value in pairs({ ['*:v'] = 'none', ['v:*'] = 'all' }) do
+      vim.api.nvim_create_autocmd('ModeChanged', {
+        group = group,
+        pattern = event,
+        command = 'setlocal virtualedit=' .. value,
+      })
+    end
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'A\tB', 'footer' })
+    keys('gg0vl<Esc>j0')
+    vim.cmd.CommentTranslateReplace()
+    vim.api.nvim_del_augroup_by_id(group)
+    assert.equals(2, vim.fn.line('.'))
+    assert.equals(1, #calls)
+    assert.is_true(calls[1] == 'A\t')
+    callback('T')
+    assert.is_true(lines()[1] == 'TB')
   end)
 
   it('should exclude the wrap prefix from both adjacent tabs', function()
