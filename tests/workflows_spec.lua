@@ -1254,6 +1254,7 @@ describe('public translation workflows', function()
     keys('gg04lv4l<Esc>')
     vim.bo[buf].tabstop = 2
     vim.cmd.CommentTranslateReplace()
+    vim.cmd.CommentTranslateReplace()
     vim.wo.virtualedit = saved
     idle()
     assert.is_true(api.nvim_get_current_line() == '\tABC')

@@ -172,7 +172,15 @@ local function tab_width(pos, line)
   -- Without virtual editing the cursor covers the entire tab.
   local cells = vim.fn.virtcol({ row, col }, 1)
   if cells[1] ~= cells[2] then
-    return 0
+    return pos[4] <= cells[2] - cells[1] and 0 or nil
+  end
+  -- A wrap prefix inside the tab cannot be distinguished from selected cells.
+  if vim.wo.wrap and (vim.o.showbreak ~= '' or vim.wo.breakindent) then
+    local right = vim.fn.win_screenpos(0)[2] + vim.fn.winwidth(0) - 1
+    local endcol = vim.fn.screenpos(0, row, col).endcol
+    if endcol == 0 or endcol > right then
+      return nil
+    end
   end
   local start = cells[1]
   local bytes = vim.fn.byteidx(line:sub(col), 1)
@@ -180,6 +188,9 @@ local function tab_width(pos, line)
   -- A wrap prefix or padding before a wide character belongs to the next byte.
   while past > start and vim.fn.virtcol2col(0, row, past - 1) > col do
     past = past - 1
+  end
+  if pos[4] >= past - start then
+    return nil
   end
   return past - start, bytes
 end
@@ -199,27 +210,30 @@ local function span_positions(mode)
   return first, last
 end
 
-local function capture_span(bufnr, mode)
-  local first, last = span_positions(mode)
+local function capture_span(bufnr, first, last)
   if first[2] == 0 or last[2] == 0 then
     return nil
   end
   local start_line, start_col, left_pad = first[2] - 1, first[3] - 1, first[4]
   local end_line, end_col, offset = last[2] - 1, last[3] - 1, last[4]
   local same_byte = start_line == end_line and start_col == end_col
-  local include = vim.o.selection ~= 'exclusive' or (same_byte and left_pad == offset)
   local line = vim.fn.getline(last[2])
   local start_width, start_bytes
   if left_pad > 0 then
     start_width, start_bytes = tab_width(first, vim.fn.getline(first[2]))
-    if left_pad >= start_width or start_bytes ~= 1 then
+    if start_width == 0 then
+      left_pad = 0
+    elseif not start_width or start_bytes ~= 1 then
       return nil
     end
   end
   local end_width, end_bytes = tab_width(last, line)
-  if offset > 0 and offset >= end_width then
+  if not end_width then
     return nil
+  elseif end_width == 0 then
+    offset = 0
   end
+  local include = vim.o.selection ~= 'exclusive' or (same_byte and left_pad == offset)
 
   local past, right_pad = math.min(end_col, #line), 0
   local covered = offset + (include and 1 or 0)
@@ -252,6 +266,44 @@ local function capture_span(bufnr, mode)
     right_pad = right_pad,
     text = text:sub(left_pad + 1, #text - right_pad),
   }
+end
+
+local function capture_saved_span(bufnr, first, last)
+  -- Validate before gv can clamp a saved offset after a tabstop change.
+  local restore = false
+  for _, pos in ipairs({ first, last }) do
+    local line = vim.fn.getline(pos[2])
+    if pos[3] > #line + 1 or (pos[4] > 0 and not tab_width(pos, line)) then
+      return nil
+    end
+    if line:sub(pos[3], pos[3]) == '\t' then
+      restore = true
+    end
+  end
+  if not restore then
+    return capture_span(bufnr, first, last)
+  end
+
+  local winid, view = vim.api.nvim_get_current_win(), vim.fn.winsaveview()
+  local function same_window()
+    return vim.api.nvim_get_current_win() == winid and vim.api.nvim_get_current_buf() == bufnr
+  end
+
+  -- ModeChanged can enable or disable virtual editing while Visual is active.
+  vim.cmd('silent keepjumps normal! gv')
+  if not same_window() or vim.fn.mode() ~= 'v' then
+    return nil
+  end
+  local start, finish = span_positions('v')
+  local selection
+  if vim.deep_equal(first, start) and vim.deep_equal(last, finish) then
+    selection = capture_span(bufnr, first, last)
+  end
+  vim.cmd('silent keepjumps normal! \27')
+  if same_window() then
+    vim.fn.winrestview(view)
+  end
+  return selection
 end
 
 local function replace_span(bufnr, span, lines)
@@ -287,7 +339,12 @@ function M.replace_selection()
         return
       end
     end
-    selection = capture_span(bufnr, mode)
+    local first, last = span_positions(mode)
+    if visual_mode == 'v' and mode ~= 'v' then
+      selection = capture_saved_span(bufnr, first, last)
+    else
+      selection = capture_span(bufnr, first, last)
+    end
     if mode == 'v' then
       -- ModeChanged can change how the selected tab cells are displayed.
       vim.cmd('normal! \27')

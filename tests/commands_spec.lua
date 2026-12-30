@@ -332,6 +332,15 @@ describe('visual selection replacement', function()
 
   local characterwise_cases = {
     {
+      name = 'an exclusive word ending before a wide character after a tab',
+      input = { 'A\t日C' },
+      virtualedit = 'all',
+      selection = 'exclusive',
+      keys = 'gg0vaw',
+      source = 'A\t',
+      expected = { 'T日C' },
+    },
+    {
       name = 'the end of a shorter line with virtual editing',
       input = { 'abc', 'd' },
       virtualedit = 'all',
