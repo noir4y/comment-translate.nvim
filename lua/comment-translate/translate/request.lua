@@ -41,11 +41,7 @@ function M.backend(service, prepare)
 
     local function schedule(deliver)
       local function run()
-        if settings ~= config.config then
-          callback(nil)
-          return
-        end
-        deliver()
+        deliver(settings == config.config)
       end
       if can_send then
         require('comment-translate.autocmds').after_autocmds(run)
@@ -57,7 +53,11 @@ function M.backend(service, prepare)
     end
 
     local function finish(result, err)
-      schedule(function()
+      schedule(function(current)
+        if not current then
+          callback(nil)
+          return
+        end
         if err then
           vim.notify('comment-translate: ' .. err, vim.log.levels.ERROR)
         end
@@ -108,14 +108,18 @@ function M.backend(service, prepare)
       return finish(nil)
     end
 
-    local job = Job:new({
+    local start_failed = false
+    local created, job = pcall(Job.new, Job, {
       command = 'curl',
       args = { '--disable', '--config', '-' },
       writer = writer,
       on_stderr = function() end,
       on_exit = function(j, exit_code)
-        schedule(function()
-          local result = read_response(j, exit_code, request)
+        schedule(function(current)
+          if start_failed then
+            return
+          end
+          local result = current and read_response(j, exit_code, request)
           if not result or not is_current() then
             callback(nil)
             return
@@ -125,10 +129,16 @@ function M.backend(service, prepare)
         end)
       end,
     })
+    if not created then
+      return finish(nil, request.curl_error)
+    end
     if not is_current() or (can_send and not can_send()) then
       return finish(nil)
     end
-    job:start()
+    if not pcall(job.start, job) then
+      start_failed = true
+      return finish(nil, request.curl_error)
+    end
   end
 end
 
