@@ -1199,6 +1199,34 @@ describe('public translation workflows', function()
     idle()
   end)
 
+  it('sends only selected tab cells and preserves a later edit', function()
+    configure({ targets = { comment = false, string = false } })
+    local saved = vim.wo.virtualedit
+    vim.wo.virtualedit = 'all'
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '\tABC' })
+    vim.bo[buf].tabstop = 8
+    keys('gg04lv4l<Esc>')
+    vim.bo[buf].tabstop = 2
+    vim.cmd.CommentTranslateReplace()
+    vim.wo.virtualedit = saved
+    idle()
+    assert.is_true(api.nvim_get_current_line() == '\tABC')
+
+    vim.bo[buf].tabstop = 8
+    for _, edit in ipairs({ false, true }) do
+      api.nvim_buf_set_lines(buf, 0, -1, false, { '\tABC' })
+      vim.wo.virtualedit = 'all'
+      keys('gg02lv6l<Leader>tr')
+      vim.wo.virtualedit = saved
+      if edit then
+        api.nvim_buf_set_lines(buf, 0, -1, false, { 'changed' })
+      end
+      finish('      A', 'X')
+      assert.is_true(api.nvim_get_current_line() == (edit and 'changed' or '  XBC'))
+      idle()
+    end
+  end)
+
   for _, case in ipairs({
     {
       mode = 'characters',

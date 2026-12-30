@@ -332,6 +332,49 @@ describe('visual selection replacement', function()
 
   local characterwise_cases = {
     {
+      name = 'a partial tab before a multibyte character',
+      input = { '\t日X' },
+      virtualedit = 'all',
+      keys = 'gg02lv6l',
+      expected = { '  TX' },
+    },
+    {
+      name = 'the first cell of a trailing tab',
+      input = { 'A\tB' },
+      virtualedit = 'all',
+      keys = 'gg0vl',
+      expected = { 'T      B' },
+    },
+    {
+      name = 'a trailing tab without virtual editing',
+      input = { 'A\tB' },
+      keys = 'gg0vl',
+      expected = { 'TB' },
+    },
+    {
+      name = 'an exclusive selection within one tab',
+      input = { '\tB' },
+      virtualedit = 'all',
+      selection = 'exclusive',
+      keys = 'gg04lv2h',
+      expected = { '  T    B' },
+    },
+    {
+      name = 'a full tab with virtual editing',
+      input = { '\tAB' },
+      virtualedit = 'all',
+      keys = 'gg0v8l',
+      expected = { 'TB' },
+    },
+    {
+      name = 'split tabs on different lines',
+      input = { '\tX', '\tY' },
+      virtualedit = 'all',
+      vartabstop = '4,6',
+      keys = 'gg02lvj02l',
+      expected = { '  T Y' },
+    },
+    {
       name = 'Japanese at the end of a line',
       input = { 'こんにちは', '', '世界' },
       keys = 'gg0v4l',
@@ -435,6 +478,8 @@ describe('visual selection replacement', function()
   for _, case in ipairs(characterwise_cases) do
     it('should preserve character boundaries for ' .. case.name, function()
       vim.o.selection = case.selection or 'inclusive'
+      vim.o.virtualedit = case.virtualedit or ''
+      vim.bo[bufnr].vartabstop = case.vartabstop or ''
       vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, case.input)
       keys(case.keys)
       assert.equals('v', vim.fn.mode())
@@ -448,6 +493,22 @@ describe('visual selection replacement', function()
   end
 
   for _, selection in ipairs({ 'inclusive', 'exclusive' }) do
+    for _, motion in ipairs({ 'gg02lv10l', 'gg012lv10h' }) do
+      it('should preserve both split tabs for ' .. selection .. ' ' .. motion, function()
+        vim.o.virtualedit = 'all'
+        vim.o.selection = selection
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { '\tA\tB' })
+        keys(motion)
+        local expected_source = native_source()
+        keys(':<C-u>CommentTranslateReplace<CR>')
+        assert.equals(1, #calls)
+        assert.is_true(calls[1] == expected_source)
+        callback('X\nY')
+        local last = selection == 'inclusive' and 'Y   B' or 'Y    B'
+        assert.is_true(vim.deep_equal(lines(), { '  X', last }))
+      end)
+    end
+
     for _, route in ipairs({ 'function', 'mapping', 'ex', 'previous selection' }) do
       it('should replace ' .. selection .. ' Japanese text through ' .. route, function()
         vim.o.selection = selection
