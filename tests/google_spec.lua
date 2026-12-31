@@ -170,6 +170,34 @@ describe('translate.google', function()
     assert.equals(#invalid + 1, job_state.start_calls)
   end)
 
+  it('retries translation when curl becomes available in the same session', function()
+    config.setup({ cache = { enabled = false } })
+    local available = 0
+    vim.fn.executable = function(bin)
+      if bin == 'curl' then
+        return available
+      end
+      return original_executable(bin)
+    end
+    local function translate(cb)
+      google.translate('sample', 'ja', 'en', cb)
+    end
+
+    assert.is_nil(await_callback(translate))
+    assert.equals(0, job_state.new_calls)
+    assert.equals(0, job_state.start_calls)
+    assert.matches('curl is required for translation', notify_messages[1].msg)
+
+    available = 1
+    job_state.stdout = '[[["translated"]]]'
+    assert.equals('translated', await_callback(translate))
+    assert.equals(1, job_state.new_calls)
+    assert.equals(1, job_state.start_calls)
+    assert.is_true(
+      vim.deep_equal({ 'q=sample' }, config_values(job_state.last_opts.writer, 'data-urlencode'))
+    )
+  end)
+
   it('should keep translated text out of curl argv', function()
     config.setup({
       cache = { enabled = false },
