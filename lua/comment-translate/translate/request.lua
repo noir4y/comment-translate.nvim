@@ -25,7 +25,6 @@ end
 
 function M.backend(service, prepare)
   local cache = require('comment-translate.translate.cache')
-  local curl_available
 
   ---@param text string
   ---@param target_lang string
@@ -89,10 +88,7 @@ function M.backend(service, prepare)
     if not writer then
       return finish(nil, build_error)
     end
-    if curl_available == nil then
-      curl_available = vim.fn.executable('curl') == 1
-    end
-    if not curl_available then
+    if vim.fn.executable('curl') ~= 1 then
       return finish(nil, 'curl is required for translation')
     end
 
