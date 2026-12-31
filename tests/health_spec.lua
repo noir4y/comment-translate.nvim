@@ -1,7 +1,7 @@
 ---@diagnostic disable: undefined-global
 describe('health', function()
   local health
-  local config
+  local plugin
   local captured
   local bufnr
   local health_bufnr
@@ -36,13 +36,14 @@ describe('health', function()
   end
 
   before_each(function()
-    package.loaded['comment-translate.health'] = nil
-    package.loaded['comment-translate.config'] = nil
-    package.loaded['comment-translate'] = nil
+    for name in pairs(package.loaded) do
+      if name:match('^comment%-translate') then
+        package.loaded[name] = nil
+      end
+    end
     package.loaded['plenary'] = true
 
-    config = require('comment-translate.config')
-    config.reset()
+    plugin = require('comment-translate')
     health = require('comment-translate.health')
     original_bufnr = vim.api.nvim_get_current_buf()
     bufnr = vim.api.nvim_create_buf(false, false)
@@ -95,6 +96,47 @@ describe('health', function()
       vim.api.nvim_buf_delete(bufnr, { force = true })
     end
     restore_env()
+  end)
+
+  local function check_missing_setup()
+    health.check()
+    assert.is_true(contains_message(captured.warn, 'Plugin setup%(%) has not completed'))
+    assert.is_false(contains_message(captured.ok, 'Plugin is configured'))
+  end
+
+  it('warns before setup even when defaults are available', function()
+    check_missing_setup()
+  end)
+
+  it('does not count internal configuration as public setup', function()
+    require('comment-translate.config').setup({})
+    check_missing_setup()
+  end)
+
+  it('warns when the first setup fails validation', function()
+    assert.has_error(function()
+      plugin.setup({ hover = 1 })
+    end)
+    check_missing_setup()
+  end)
+
+  it('reports the default service and dependencies after setup', function()
+    plugin.setup({})
+    health.check()
+    assert.is_true(contains_message(captured.ok, 'Plugin is configured'))
+    assert.is_false(contains_message(captured.warn, 'Plugin setup'))
+    assert.is_true(contains_message(captured.info, 'Translate service: google'))
+    assert.is_true(contains_message(captured.ok, 'plenary%.nvim is installed'))
+  end)
+
+  it('keeps the configured provider when reconfiguration fails validation', function()
+    plugin.setup({ translate_service = 'llm', llm = { provider = 'ollama' } })
+    assert.has_error(function()
+      plugin.setup({ hover = 1 })
+    end)
+    health.check()
+    assert.is_true(contains_message(captured.ok, 'Plugin is configured'))
+    assert.is_true(contains_message(captured.info, 'LLM provider: ollama'))
   end)
 
   for _, supported in ipairs({ true, false }) do
@@ -218,17 +260,28 @@ describe('health', function()
     )
   end)
 
+  it('reports an unsupported service even after successful setup', function()
+    plugin.setup({})
+    vim.notify = function() end
+    plugin.setup({ translate_service = 'invalid-service' })
+    health.check()
+    assert.is_true(contains_message(captured.error, 'unsupported translate_service'))
+    assert.is_false(contains_message(captured.ok, 'Plugin is configured'))
+  end)
+
   it('reports an unsupported provider without displaying it or asking for a key', function()
     vim.notify = function() end
-    config.setup({ translate_service = 'llm', llm = { provider = 'invalid-provider' } })
+    plugin.setup({ translate_service = 'llm', llm = { provider = 'invalid-provider' } })
     health.check()
     assert.is_true(contains_message(captured.error, 'llm%.provider'))
+    assert.is_false(contains_message(captured.ok, 'Plugin is configured'))
+    assert.is_false(contains_message(captured.warn, 'Plugin setup'))
     assert.is_false(contains_message(captured.error, 'API key is missing'))
     assert.is_false(contains_message(captured.info, 'invalid%-provider'))
   end)
 
   it('should report missing api key for llm openai provider', function()
-    config.setup({
+    plugin.setup({
       translate_service = 'llm',
       llm = {
         provider = 'openai',
@@ -243,7 +296,7 @@ describe('health', function()
   end)
 
   it('should report ok when ollama provider is used without api key', function()
-    config.setup({
+    plugin.setup({
       translate_service = 'llm',
       llm = {
         provider = 'ollama',
@@ -256,7 +309,7 @@ describe('health', function()
   end)
 
   it('should report local ollama does not require internet connectivity', function()
-    config.setup({
+    plugin.setup({
       translate_service = 'llm',
       llm = {
         provider = 'ollama',
@@ -275,7 +328,7 @@ describe('health', function()
   end)
 
   it('should report network access is required for non-local translation', function()
-    config.setup({
+    plugin.setup({
       translate_service = 'llm',
       llm = {
         provider = 'ollama',
@@ -298,7 +351,7 @@ describe('health', function()
     { 'an IPv6 suffix', 'http://[::1].example.test/api/chat' },
   }) do
     it('reports network access when ' .. case[1] .. ' makes loopback a prefix', function()
-      config.setup({
+      plugin.setup({
         translate_service = 'llm',
         llm = { provider = 'ollama', endpoint = case[2] },
       })
@@ -321,7 +374,7 @@ describe('health', function()
   end
 
   it('should report ok when provider key exists in env', function()
-    config.setup({
+    plugin.setup({
       translate_service = 'llm',
       llm = {
         provider = 'anthropic',
@@ -335,7 +388,7 @@ describe('health', function()
   end)
 
   it('should treat whitespace api key as missing', function()
-    config.setup({
+    plugin.setup({
       translate_service = 'llm',
       llm = {
         provider = 'openai',
