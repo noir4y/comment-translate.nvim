@@ -179,7 +179,7 @@ COMMANDS                                          *comment-translate-commands*
 
 KEYMAPS                                            *comment-translate-keymaps*
 
-Set a keymap to a string to change it or to false to skip registration.
+Set a keymap to a non-empty string or use false to skip registration.
 For example, pass `keymaps = { hover = false }` to `setup()`.
 
 *comment-translate.keymaps.hover*
