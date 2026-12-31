@@ -472,7 +472,8 @@ TROUBLESHOOTING                            *comment-translate-troubleshooting*
 Run |:CommentTranslateHealth| in the affected file to check parser support.
 Use `:checkhealth comment-translate` for general checks. If translation
 fails, check curl, plenary.nvim, service access, and provider credentials.
-If commands are missing, check that the plugin loaded and `setup()` ran.
+Both checks warn if `setup()` has never completed. An unsupported service
+or provider takes precedence over the setup status.
 
 DEVELOPMENT                                    *comment-translate-development*
 

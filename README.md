@@ -87,7 +87,7 @@ and falls back to English. To translate into Japanese, for example, add
 | `<leader>tt` | `:CommentTranslateToggle` | Toggle inline comment translation globally. |
 | | `:CommentTranslateUpdate` | Refresh inline translations in the current buffer. |
 | `<leader>tr` | `:CommentTranslateReplace` | Replace the Visual selection with its translation. |
-| | `:CommentTranslateHealth` | Check dependencies and parser support for this buffer. |
+| | `:CommentTranslateHealth` | Check setup, dependencies, and parser support for this buffer. |
 | | `:CommentTranslateSetup` | Reset to defaults, including Google and automatic hover. |
 
 To replace a Visual selection, press `<leader>tr`. If you type the command

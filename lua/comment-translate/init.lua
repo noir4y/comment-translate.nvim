@@ -1,5 +1,6 @@
 local M = {}
 
+local setup_complete = false
 local config
 local commands
 local parser
@@ -51,6 +52,12 @@ function M.setup(user_config)
   if config.config.immersive.enabled then
     commands.init_immersive_globally()
   end
+
+  setup_complete = true
+end
+
+function M._is_setup()
+  return setup_complete
 end
 
 return M

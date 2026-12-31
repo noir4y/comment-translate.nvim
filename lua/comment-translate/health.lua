@@ -9,13 +9,6 @@ local parser_sources_note = 'Parsers may come from bundled Neovim parsers, manua
 local parser_api_note = "comment-translate.nvim uses Neovim's built-in Tree-sitter APIs "
   .. 'and does not require the nvim-treesitter plugin itself'
 
----@param module_name string
----@return boolean
-local function check_module(module_name)
-  local ok, _ = pcall(require, module_name)
-  return ok
-end
-
 ---@return string
 local function get_nvim_version()
   local v = vim.version()
@@ -100,7 +93,7 @@ function M.check()
   end
 
   -- plenary.nvim (required)
-  if check_module('plenary') then
+  if pcall(require, 'plenary') then
     vim.health.ok('plenary.nvim is installed')
   else
     vim.health.error('plenary.nvim is required but not found', {
@@ -146,16 +139,17 @@ function M.check()
 
   local loaded_config = nil
 
-  if check_module('comment-translate') then
+  local ok, plugin = pcall(require, 'comment-translate')
+  if ok then
     vim.health.ok('comment-translate is loaded')
 
     local config = require('comment-translate.config')
-    if config.config then
-      local err = config.translation_error()
-      if err then
-        vim.health.error(err, { 'Correct the option and call setup() again' })
-        return
-      end
+    local err = config.translation_error()
+    if err then
+      vim.health.error(err, { 'Correct the option and call setup() again' })
+      return
+    end
+    if plugin._is_setup() then
       loaded_config = config.config
       vim.health.ok('Plugin is configured')
       vim.health.info('Target language: ' .. (config.config.target_language or 'not set'))
@@ -195,9 +189,10 @@ function M.check()
         end
       end
     else
-      vim.health.warn('Plugin setup() has not been called', {
+      vim.health.warn('Plugin setup() has not completed', {
         "Call require('comment-translate').setup({}) in your config",
       })
+      return
     end
   else
     vim.health.error('comment-translate failed to load')
