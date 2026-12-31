@@ -1345,6 +1345,22 @@ describe('public translation workflows', function()
     end)
   end
 
+  it('keeps Visual replacement on Ollama after setup rejects an empty keymap', function()
+    configure({
+      translate_service = 'llm',
+      llm = { provider = 'ollama', model = 'fixture', system_prompt = 'translate' },
+      hover = { auto = false },
+    })
+    assert.has_error(function()
+      configure({ keymaps = { hover = '<F11>', replace = '' } })
+    end)
+    idle()
+    keys('viw<Leader>tr')
+    finish('first', 'local', 'ollama')
+    assert.is_true(api.nvim_get_current_line() == '-- local')
+    idle()
+  end)
+
   for _, cached in ipairs({ false, true }) do
     it('isolates providers on setup, cache=' .. tostring(cached), function()
       local google = { cache = { enabled = cached } }

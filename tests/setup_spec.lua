@@ -399,6 +399,9 @@ describe('translation work across setup', function()
     end)
 
     for name, rejected_setup in pairs({
+      ['a keymap is empty'] = function()
+        plugin.setup({ keymaps = { replace = '' } })
+      end,
       ['option validation throws'] = function()
         plugin.setup({ hover = { delay = 'invalid' } })
       end,
@@ -447,6 +450,9 @@ describe('translation work across setup', function()
       expect_llm(1, 'http://localhost:11434/api/chat')
       assert.has_error(function()
         plugin.setup({ keymaps = { hover = '<F11>', hover_manual = true } })
+      end)
+      assert.has_error(function()
+        plugin.setup({ keymaps = { hover = '<F11>', replace = '' } })
       end)
       finish(1)
       assert.is_not_nil(hover.winid())
@@ -509,6 +515,15 @@ describe('translation work across setup', function()
       ['non-string service'] = { translate_service = false },
       ['non-string provider'] = { translate_service = 'llm', llm = { provider = false } },
       ['invalid service and delay'] = { translate_service = 'llmm', hover = { delay = 'invalid' } },
+      ['invalid service and empty keymap'] = {
+        translate_service = 'llmm',
+        keymaps = { replace = '' },
+      },
+      ['invalid provider and empty keymap'] = {
+        translate_service = 'llm',
+        llm = { provider = 'olama' },
+        keymaps = { replace = '' },
+      },
     }) do
       it('does not reuse the previous destination for ' .. name, function()
         plugin.setup(ollama(false))

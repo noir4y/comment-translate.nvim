@@ -230,8 +230,8 @@ local function validate_options(user_config)
     local allowed = { hover = true, hover_manual = true, replace = true, toggle = true }
     warn_unknown('keymaps', user_config.keymaps, allowed)
     for key, value in pairs(user_config.keymaps) do
-      if allowed[key] and type(value) ~= 'string' and value ~= false then
-        error('keymaps.' .. key .. ': expected string or false')
+      if allowed[key] and value ~= false and (type(value) ~= 'string' or value == '') then
+        error('keymaps.' .. key .. ': expected non-empty string or false')
       end
     end
   end
